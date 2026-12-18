@@ -48,6 +48,8 @@
 #include "snemul_cfg.h"
 #include "TGDSMemoryAllocator.h"
 #include "TGDS_threads.h"
+#include "superfx_glue.h"
+#include "autotest.h"
 
 //TGDS Soundstreaming API
 int internalCodecType = SRC_NONE; //Returns current sound stream format: WAV, ADPCM or NONE
@@ -426,6 +428,20 @@ bool loadROM(char *name, int confirm){
 		}
 		printf("Extended TWL Mem.");
 	}
+	//GSU (Super FX) games: TWL mode, 16M EWRAM (GSU RAM lives there), 134MHz ARM9
+	else if((__dsimode == true) && SuperFX_detect()){
+		u32 SFGEXT9 = *(u32*)0x04004008;
+		SFGEXT9 = (SFGEXT9 & ~(0x3 << 14)) | (0x2 << 14);
+		*(u32*)0x04004008 = SFGEXT9;
+		ROM_MAX_SIZE = ROM_MAX_SIZE_TWLMODE;
+		//The newlib heap grows up to the end of the cached 4M EWRAM and reached
+		//0x020F0000 when saving states (ticket T002): it overwrote the ROM.
+		//GSU ROMs are 2M at most: 0x02180000-0x02380200 stays in the cached
+		//region (MPU region 7) and doubles the heap headroom.
+		ROM = (char *)0x02180000;
+		setCpuClock(true);
+		printf("Extended TWL Mem. (SuperFX)");
+	}
 	//NTR/TWL hardware fix: Solves BOF I & II freezing issues after battles 
 	else if(
 		(strncmpi((char*)&titleRead[0], "BREATH OF FIRE", 14) == 0)
@@ -788,15 +804,26 @@ int main(int argc, char ** argv){
 	//ARGV Support: Only supported through TGDS chainloading.
 	switchToTGDSConsoleColors();
 	bool isSnesFile = false;
+	bool romFromArgs = false;
 	if (argc > 2) {
 		//Arg0:	Chainload caller: TGDS-MB
 		//Arg1:	This NDS Binary reloaded through ChainLoad
-		//Arg2: This NDS Binary reloaded through ChainLoad's Argument0		
+		//Arg2: This NDS Binary reloaded through ChainLoad's Argument0
 		//is sfc/smc? then valid
 		strcpy(&CFG.ROMFile[0], (const char *)argv[2]);
 		guiSelItem.filenameFromFS_getDirectoryListMethod = (char*)&CFG.ROMFile[0];
 		isSnesFile = true;
+		romFromArgs = true;
 	}
+#ifdef SNEMULDS_AUTOTEST
+	//Scripted test run: 0:/autotest.txt names the ROM, no ROM selector
+	if (autotest_init() && autotest_rom() != NULL && !romFromArgs) {
+		strcpy(&CFG.ROMFile[0], autotest_rom());
+		guiSelItem.filenameFromFS_getDirectoryListMethod = (char*)&CFG.ROMFile[0];
+		isSnesFile = true;
+		romFromArgs = true;
+	}
+#endif
 	//Handle file load
 	do{
 		if (isSnesFile == false) {
@@ -806,7 +833,7 @@ int main(int argc, char ** argv){
 	}
 	while(isSnesFile == false);
 	///////////////////////////////////////////
-	if (!(argc > 2)) { 
+	if (!romFromArgs) {
 		GUI_deleteROMSelector(); 	//Should also free ROMFile
 	}
 	
@@ -958,6 +985,9 @@ int main(int argc, char ** argv){
 		
 		if (!SNES.Stopped){
 			go();
+#ifdef SNEMULDS_AUTOTEST
+			autotest_idle();	//scripted save states, between two frames
+#endif
 		}
 	}
 

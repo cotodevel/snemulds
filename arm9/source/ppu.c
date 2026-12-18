@@ -26,6 +26,7 @@ GNU General Public License for more details.
 #include "cfg.h"
 #include "apu.h"
 #include "ppu.h"
+#include "autotest.h"
 #include "opcodes.h"
 #include "core.h"
 #include "consoleTGDS.h"
@@ -121,6 +122,24 @@ uint32		Mode7TileZone;
 // points to three DS Tile Zone, one for each depth
  
 t_TileZone	*SNESToDS_TileAddress[8*4];
+
+/* Tile definition flag of tile n of the current BG: the character base
+   plus the tile number wraps around the 64 KiB of VRAM, as on the SNES. */
+#define TILE_DEF(n) (tiles_def[(def_base + (n)) & def_mask])
+
+/* Mode 1, BG3 priority bit ($2105.3): only the high priority tiles of BG3
+   go in front of everything. When the BG3 map has none, BG3 stays behind.
+   Updated whenever BG3 map is converted (draw_plane). */
+int		BG3HasHighPriorityTiles = 1;
+
+/* Mode 1: every visible BG1 tile has the priority bit (menus, frames).
+   BG1 then goes in front of the priority 2 sprites, as on the SNES
+   (OBJ3 > BG1H > BG2H > OBJ2 > ...), and the priority 3 sprites move up
+   with it. Updated whenever the BG1 map is converted (draw_plane). */
+int		BG1AllHigh = 0;
+
+/* DS map that draw_plane_body fills, when not the BG's own map (BG3 split). */
+static uint16 *BG3DrawTarget = NULL;
 
 uint16		ToUpdate2b[100];
 uint16		ToUpdate4b[100];
@@ -293,34 +312,27 @@ void	PPU_add_tile_address(int bg)
   switch (bg_mode) {
   	case 2 :
   		SNESToDS_TileAddress[(tile_zone*4)+bg] = &TileZones[ds_tile_zone];
-  		if (tile_zone+1 < 8)
-  		SNESToDS_TileAddress[((tile_zone+1)*4)+bg] = &TileZones[ds_tile_zone];
+  		SNESToDS_TileAddress[(((tile_zone+1)&7)*4)+bg] = &TileZones[ds_tile_zone];
   		break;
   	case 4 :
   		SNESToDS_TileAddress[(tile_zone*4)+bg] = &TileZones[ds_tile_zone];
-  		if (tile_zone+1 < 8)
-  		SNESToDS_TileAddress[((tile_zone+1)*4)+bg] = &TileZones[ds_tile_zone];
-  		if (tile_zone+2 < 8)
-  		SNESToDS_TileAddress[((tile_zone+2)*4)+bg] = &TileZones[ds_tile_zone];
-  		if (tile_zone+3 < 8)
-  		SNESToDS_TileAddress[((tile_zone+3)*4)+bg] = &TileZones[ds_tile_zone];
+  		SNESToDS_TileAddress[(((tile_zone+1)&7)*4)+bg] = &TileZones[ds_tile_zone];
+  		SNESToDS_TileAddress[(((tile_zone+2)&7)*4)+bg] = &TileZones[ds_tile_zone];
+  		SNESToDS_TileAddress[(((tile_zone+3)&7)*4)+bg] = &TileZones[ds_tile_zone];
   		break;
   	case 8 :
   		SNESToDS_TileAddress[(tile_zone*4)+bg] = &TileZones[ds_tile_zone];
-  		if (tile_zone+1 < 8)
-  		SNESToDS_TileAddress[((tile_zone+1)*4)+bg] = &TileZones[ds_tile_zone];
-  		if (tile_zone+2 < 8)
-  		SNESToDS_TileAddress[((tile_zone+2)*4)+bg] = &TileZones[ds_tile_zone];
-  		if (tile_zone+3 < 8)
-  		SNESToDS_TileAddress[((tile_zone+3)*4)+bg] = &TileZones[ds_tile_zone];
-  		if (tile_zone+4 < 8 && mode != 7)
-  		SNESToDS_TileAddress[((tile_zone+4)*4)+bg] = &TileZones[ds_tile_zone];
-  		if (tile_zone+5 < 8 && mode != 7)
-  		SNESToDS_TileAddress[((tile_zone+5)*4)+bg] = &TileZones[ds_tile_zone];
-  		if (tile_zone+6 < 8 && mode != 7)
-  		SNESToDS_TileAddress[((tile_zone+6)*4)+bg] = &TileZones[ds_tile_zone];
-  		if (tile_zone+7 < 8 && mode != 7)
-		SNESToDS_TileAddress[((tile_zone+7)*4)+bg] = &TileZones[ds_tile_zone];
+  		SNESToDS_TileAddress[(((tile_zone+1)&7)*4)+bg] = &TileZones[ds_tile_zone];
+  		SNESToDS_TileAddress[(((tile_zone+2)&7)*4)+bg] = &TileZones[ds_tile_zone];
+  		SNESToDS_TileAddress[(((tile_zone+3)&7)*4)+bg] = &TileZones[ds_tile_zone];
+  		if (mode != 7)
+  		SNESToDS_TileAddress[(((tile_zone+4)&7)*4)+bg] = &TileZones[ds_tile_zone];
+  		if (mode != 7)
+  		SNESToDS_TileAddress[(((tile_zone+5)&7)*4)+bg] = &TileZones[ds_tile_zone];
+  		if (mode != 7)
+  		SNESToDS_TileAddress[(((tile_zone+6)&7)*4)+bg] = &TileZones[ds_tile_zone];
+  		if (mode != 7)
+		SNESToDS_TileAddress[(((tile_zone+7)&7)*4)+bg] = &TileZones[ds_tile_zone];
   		break;
   }
 }
@@ -332,7 +344,7 @@ void     add_tile_2(int tile_addr_base, uint16 *vram_addr, int tilenb)
   uint32	tile_addr;
   uint32	*VRAM_ptr;
 
-  tile_addr = tile_addr_base+tilenb*16;
+  tile_addr = (tile_addr_base+tilenb*16) & 0xFFFF;
   //VRAM_ptr = ((uint16 *)0x06010000)+tile_addr_base+tilenb*16;
   VRAM_ptr = (uint32*)(vram_addr+tilenb*16);
   tile_ptr = SNESC.VRAM+tile_addr;    
@@ -356,7 +368,7 @@ void     add_tile_4(int tile_addr_base, uint16 *vram_addr, int tilenb)
   uint32	tile_addr;  
   uint32	*VRAM_ptr;
 
-  tile_addr = tile_addr_base+tilenb*32;
+  tile_addr = (tile_addr_base+tilenb*32) & 0xFFFF;
   tile_ptr = SNESC.VRAM+tile_addr;    
   //VRAM_ptr = ((uint16 *)0x06010000)+tile_addr_base+tilenb*16;
   VRAM_ptr = (uint32*)(vram_addr+(tilenb*16));
@@ -384,7 +396,7 @@ void     add_tile_8(int tile_addr_base, uint16 *vram_addr, int tilenb)
   uint32	tile_addr;  
   uint32	*VRAM_ptr;
 
-  tile_addr = tile_addr_base+tilenb*64;
+  tile_addr = (tile_addr_base+tilenb*64) & 0xFFFF;
   tile_ptr = SNESC.VRAM+tile_addr;    
   //VRAM_ptr = ((uint16 *)0x06010000)+tile_addr_base+tilenb*32;
   VRAM_ptr = (uint32*)(vram_addr+(tilenb*32));    
@@ -486,6 +498,17 @@ void check_tile()
 {
   int		addr = (PPU_PORT[0x16]<<1)&0xFFFF;
   GFX.map_def[addr/2048] = 0;
+  /* Sprite tiles are converted by draw_sprites(), which runs only when
+     the sprite table is dirty. Games that animate a sprite by rewriting its
+     tiles in VRAM (same OAM entries) need it too: OBJ name table 1
+     (spr_addr_base, 8 KB) and table 2 (8 KB at base + 8 KB + select, as
+     add_sprite_tile_4() reads it). */
+  if ((uint32)((addr - GFX.spr_addr_base) & 0xFFFF) < 0x2000 ||
+      (uint32)((addr - GFX.spr_addr_base - GFX.spr_addr_select - 0x2000) & 0xFFFF) < 0x2000)
+  {
+  	GFX.Sprites_table_dirty = 1;
+  	AT_NOTE_SPR();
+  }
   // Check tile zone
 /*  if (GFX.tiles2b_def[addr/16])
   {
@@ -570,24 +593,24 @@ void	PPU_updateCache()
 	{
 		int addr = ToUpdate4b[i]*32;
 		tilezone1 = SNESToDS_TileAddress[((addr>>13)<<2)+0];
-		if (tilezone1 && tilezone1->depth == 4 && (addr-tilezone1->base)/32 < 1024)
-			add_tile_4(tilezone1->base, tilezone1->DSVRAMAddress, (addr-tilezone1->base)/32);
+		if (tilezone1 && tilezone1->depth == 4 && ((addr-tilezone1->base)&0xFFFF)/32 < 1024)
+			add_tile_4(tilezone1->base, tilezone1->DSVRAMAddress, ((addr-tilezone1->base)&0xFFFF)/32);
 		tilezone2 = SNESToDS_TileAddress[((addr>>13)<<2)+1];
 		if (tilezone1 != tilezone2 && 
-		    tilezone2 && tilezone2->depth == 4 && (addr-tilezone2->base)/32 < 1024)
-			add_tile_4(tilezone2->base, tilezone2->DSVRAMAddress, (addr-tilezone2->base)/32);
+		    tilezone2 && tilezone2->depth == 4 && ((addr-tilezone2->base)&0xFFFF)/32 < 1024)
+			add_tile_4(tilezone2->base, tilezone2->DSVRAMAddress, ((addr-tilezone2->base)&0xFFFF)/32);
 			
 	}
 	for (i = 0; i < NeedUpdate2b; i++)
 	{
 		int addr = ToUpdate2b[i]*16;
 		tilezone1 = SNESToDS_TileAddress[((addr>>13)<<2)+1];
-		if (tilezone1 && tilezone1->depth == 2 && (addr-tilezone1->base)/16 < 1024)
-			add_tile_2(tilezone1->base, tilezone1->DSVRAMAddress, (addr-tilezone1->base)/16);
+		if (tilezone1 && tilezone1->depth == 2 && ((addr-tilezone1->base)&0xFFFF)/16 < 1024)
+			add_tile_2(tilezone1->base, tilezone1->DSVRAMAddress, ((addr-tilezone1->base)&0xFFFF)/16);
 		tilezone2 = SNESToDS_TileAddress[((addr>>13)<<2)+2];
 		if (tilezone1 != tilezone2 && 
-		    tilezone2 && tilezone2->depth == 2 && (addr-tilezone2->base)/16 < 1024)
-			add_tile_2(tilezone2->base, tilezone2->DSVRAMAddress, (addr-tilezone2->base)/16);
+		    tilezone2 && tilezone2->depth == 2 && ((addr-tilezone2->base)&0xFFFF)/16 < 1024)
+			add_tile_2(tilezone2->base, tilezone2->DSVRAMAddress, ((addr-tilezone2->base)&0xFFFF)/16);
 	}
 	
 	NeedUpdate4b = 0;
@@ -685,50 +708,185 @@ void update_scroll()
 
 
 
+/*
+ * 16x16 tiles: a 64-row (or 64-column) SNES map is 1024 px high (wide), a
+ * DS text BG is at most 512 px. Only a 32x32 tile window is drawn; it is
+ * moved when the visible area (192 lines, 256 px) gets out of it.
+ * Tile16Row/Col: first SNES row/column of the window, per BG.
+ */
+static int	Tile16Row[4], Tile16Col[4];
+
+/*
+ * Scroll range of each BG over the visible lines of the last frame. The
+ * scroll registers can change within a frame (IRQ, HDMA), and the plane is
+ * often drawn late (deferred draw_screen(), any line of the next frame):
+ * the register value at draw time may not be the one shown.
+ */
+static int	ScrollMin[3][2], ScrollMax[3][2];	/* current frame, [bg][x/y] */
+static int	ScrollLMin[3][2], ScrollLMax[3][2];	/* last frame */
+static int	ScrollValid;		/* ScrollL* hold a frame */
+
+static void scroll_range_frame(void)
+{
+	int bg, k;
+
+	if (ScrollMin[0][0] <= ScrollMax[0][0])	/* something seen */
+	{
+		memcpy(ScrollLMin, ScrollMin, sizeof(ScrollMin));
+		memcpy(ScrollLMax, ScrollMax, sizeof(ScrollMax));
+		ScrollValid = 1;
+	}
+	for (bg = 0; bg < 3; bg++)
+		for (k = 0; k < 2; k++)
+		{
+			ScrollMin[bg][k] = 0x7FFF;
+			ScrollMax[bg][k] = -1;
+		}
+}
+
+static inline void scroll_range_line(void)
+{
+	int bg;
+
+	for (bg = 0; bg < 3; bg++)
+	{
+		int x = PPU_PORT[0x0D + 2*bg] & 0x3FF, y = PPU_PORT[0x0E + 2*bg] & 0x3FF;
+		if (x < ScrollMin[bg][0]) ScrollMin[bg][0] = x;
+		if (x > ScrollMax[bg][0]) ScrollMax[bg][0] = x;
+		if (y < ScrollMin[bg][1]) ScrollMin[bg][1] = y;
+		if (y > ScrollMax[bg][1]) ScrollMax[bg][1] = y;
+	}
+}
+
+/* Places a window of 32 cells (16 px) so that it holds cells lo..hi
+   (mod 64); returns 1 if it moved. */
+static int tile16_fit(int *base, int lo, int hi)
+{
+	int need = ((hi - lo) & 63) + 1;
+
+	if (need > 32)		/* cannot hold it all: keep the first part */
+		need = 32;
+	if (((lo - *base) & 63) + need - 1 <= 31)
+		return 0;
+	*base = (lo - (32 - need) / 2) & 63;
+	return 1;
+}
+
+static int tile16_window(int bg);
+
+/*
+ * The "map already drawn" test of draw_plane_*() does not look at the tile
+ * size, and in 16x16 mode it does not set the DS map slot and size back.
+ * A game that switches a BG between 8x8 and 16x16 tiles (Yoshi's Island
+ * pause screen, BG2) kept a DS map drawn for the other size. Returns 1
+ * when the plane must be drawn again.
+ */
+static int	Tile16Last[4] = { -1, -1, -1, -1 };
+
+static int plane_check(int bg)
+{
+	int t16 = (PPU_PORT[0x05] & (0x10 << bg)) != 0;
+	int moved = 0;
+
+	if (t16 != Tile16Last[bg])
+	{
+		Tile16Last[bg] = t16;
+		moved = 1;
+	}
+	if (t16)
+	{
+		/* 16x16 tiles are shown from a 64x64 copy (map_duplicate4()).
+		   W2107-W210A put the plain SNES map back when BGnSC is written
+		   while the BG has 8x8 tiles, and the BG may not be drawn then. */
+		int ds = GFX.map_slot_ds[bg];
+		if (GFX.map_size[bg] != BG_64x64 || ds < 8 ||
+		    GFX.map_def[ds] != ((GFX.map_slot[bg] << 3) | 7))
+			moved = 1;
+		moved |= tile16_window(bg);
+	}
+	return moved;
+}
+
+/* Returns 1 when the window moved: the plane must be drawn again. */
+static int tile16_window(int bg)
+{
+	int sc = PPU_PORT[0x07+bg] & 3;
+	int moved = 0;
+	int ranged = ScrollValid && bg < 3;
+
+	if (sc & 2)
+	{
+		int yscroll = (bg == 2) ? GFX.BG3YScroll : GFX.YScroll;
+		int y0 = ranged ? ScrollLMin[bg][1] : PPU_PORT[0x0E + 2*bg];
+		int y1 = ranged ? ScrollLMax[bg][1] : PPU_PORT[0x0E + 2*bg];
+		/* visible rows: 192 lines from the scroll, +yscroll */
+		moved |= tile16_fit(&Tile16Row[bg], (y0 + yscroll) >> 4,
+		                    (y1 + yscroll + 191) >> 4);
+	}
+	else if (Tile16Row[bg] != 0)
+	{
+		Tile16Row[bg] = 0;
+		moved = 1;
+	}
+	if (sc & 1)
+	{
+		int x0 = ranged ? ScrollLMin[bg][0] : PPU_PORT[0x0D + 2*bg];
+		int x1 = ranged ? ScrollLMax[bg][0] : PPU_PORT[0x0D + 2*bg];
+		moved |= tile16_fit(&Tile16Col[bg], x0 >> 4, (x1 + 255) >> 4);
+	}
+	else if (Tile16Col[bg] != 0)
+	{
+		Tile16Col[bg] = 0;
+		moved = 1;
+	}
+	return moved;
+}
+
 //__attribute__((section(".itcm")))
-void	draw_plane(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
+static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
 {
   int		i, j, map_address;
   int		tilenb, f, p;  	
   uint16	*map_ptr;
   uint8		*tiles_def = NULL;
+  int		def_base = 0, def_mask = 0;
   void	 	(*add_tile)(int tilebase, uint16 *vram_addr, int tilenb) = NULL;
   int 		tile_zone = (GFX.tile_address[bg]>>13);
 	
   map_address  = GFX.map_slot[bg]<<11;
-  GFX.DSMapAddress = (uint16 *)BG_MAP_RAM(GFX.map_slot_ds[bg]);
-  
+  GFX.DSMapAddress = BG3DrawTarget ? BG3DrawTarget : (uint16 *)BG_MAP_RAM(GFX.map_slot_ds[bg]);
+
   switch (bg_mode) {
-  	case 2 : 
-  		tiles_def = GFX.tiles2b_def+GFX.tile_address[bg]/16;
+  	case 2 :
+  		tiles_def = GFX.tiles2b_def; def_base = GFX.tile_address[bg]/16; def_mask = 4095;
   		add_tile = add_tile_2;
 
-	    GFX.tiles_def[tile_zone+0] &= 0xF;
-  		GFX.tiles_def[tile_zone+0] |= ((tile_zone+1)<<4)|(1 << bg);
-  		GFX.tiles_def[tile_zone+1] &= 0xF;
-  		GFX.tiles_def[tile_zone+1] |= ((tile_zone+1)<<4)|(1 << bg);  
+	    GFX.tiles_def[(tile_zone+0)&7] &= 0xF;
+  		GFX.tiles_def[(tile_zone+0)&7] |= ((tile_zone+1)<<4)|(1 << bg);
+  		GFX.tiles_def[(tile_zone+1)&7] &= 0xF;
+  		GFX.tiles_def[(tile_zone+1)&7] |= ((tile_zone+1)<<4)|(1 << bg);
   		break;
-  	case 4 : 
-  		tiles_def = GFX.tiles4b_def+GFX.tile_address[bg]/32;
+  	case 4 :
+  		tiles_def = GFX.tiles4b_def; def_base = GFX.tile_address[bg]/32; def_mask = 2047;
   		add_tile = add_tile_4;
 
-	    GFX.tiles_def[tile_zone+0] &= 0xF;
-  		GFX.tiles_def[tile_zone+0] |= ((tile_zone+1)<<4)|(1 << bg);
-  		GFX.tiles_def[tile_zone+1] &= 0xF;
-  		GFX.tiles_def[tile_zone+1] |= ((tile_zone+1)<<4)|(1 << bg);  
-	    GFX.tiles_def[tile_zone+2] &= 0xF;
-  		GFX.tiles_def[tile_zone+2] |= ((tile_zone+1)<<4)|(1 << bg);
-  		GFX.tiles_def[tile_zone+3] &= 0xF;
-  		GFX.tiles_def[tile_zone+3] |= ((tile_zone+1)<<4)|(1 << bg);  
+	    GFX.tiles_def[(tile_zone+0)&7] &= 0xF;
+  		GFX.tiles_def[(tile_zone+0)&7] |= ((tile_zone+1)<<4)|(1 << bg);
+  		GFX.tiles_def[(tile_zone+1)&7] &= 0xF;
+  		GFX.tiles_def[(tile_zone+1)&7] |= ((tile_zone+1)<<4)|(1 << bg);
+	    GFX.tiles_def[(tile_zone+2)&7] &= 0xF;
+  		GFX.tiles_def[(tile_zone+2)&7] |= ((tile_zone+1)<<4)|(1 << bg);
+  		GFX.tiles_def[(tile_zone+3)&7] &= 0xF;
+  		GFX.tiles_def[(tile_zone+3)&7] |= ((tile_zone+1)<<4)|(1 << bg);
   		break;
-  	case 8 : 
-  		tiles_def = GFX.tiles8b_def+GFX.tile_address[bg]/64;
-  		add_tile = add_tile_8;		
+  	case 8 :
+  		tiles_def = GFX.tiles8b_def; def_base = GFX.tile_address[bg]/64; def_mask = 1023;
+  		add_tile = add_tile_8;
   		break;
   }
 
   uint16 *vram_addr = SNESToDS_TileAddress[(GFX.tile_address[bg]>>11)+bg]->DSVRAMAddress;
-  		
+
   if (tile_size == 3)
   {
   	/* 8 px tile mode */
@@ -760,7 +918,7 @@ void	draw_plane(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
   		}
   		tilenb &= 0x3ff;
 
-  		if (!tiles_def[tilenb])
+  		if (!TILE_DEF(tilenb))
   			add_tile(GFX.tile_address[bg], vram_addr, tilenb);
   			
   		//*ds_map_ptr++ = (p << 12)|(f << 10)|tilenb;
@@ -773,7 +931,7 @@ void	draw_plane(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
   	{
   		tilenb = map_ptr[i];
   		p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14; tilenb &= 0x3ff;
-  		if (!tiles_def[tilenb])
+  		if (!TILE_DEF(tilenb))
   		{ 		
   			add_tile(GFX.tile_address[bg], vram_addr, tilenb);
   		}
@@ -801,7 +959,7 @@ void	draw_plane(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
   			p += 8; // FIXME: this should be made for all 2 colors bg
   		}
         tilenb &= 0x3ff;  		
-  		if (!tiles_def[tilenb])
+  		if (!TILE_DEF(tilenb))
   			add_tile(GFX.tile_address[bg], vram_addr, tilenb);
   		GFX.DSMapAddress[i] = (p << 12)|(f << 10)|tilenb;
   	}
@@ -826,7 +984,7 @@ void	draw_plane(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
   			p += 8; // FIXME: this should be made for all 2 colors bg
   		}  			
         tilenb &= 0x3ff;   		
-  		if (!tiles_def[tilenb])
+  		if (!TILE_DEF(tilenb))
   			add_tile(GFX.tile_address[bg], vram_addr, tilenb);
   		GFX.DSMapAddress[i] = (p << 12)|(f << 10)|tilenb;
   	}
@@ -835,26 +993,35 @@ void	draw_plane(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
   }
   else
   {
-    /* infamous 16 px tile mode */  	
-    for (j=0; j<nb_tiley; j++) {
+    /* infamous 16 px tile mode */
+    /* The SNES plane can be 1024 px high or wide, the DS one is 512 px:
+       draw the 32x32 window chosen by tile16_window(). SNES row/column n
+       goes to DS row/column n&31, so the DS wrap shows the right one. */
+    int sc = PPU_PORT[0x07+bg] & 3;
+    int jj, ii;
+    for (jj=0; jj<nb_tiley; jj++) {
       int mapblock;
-      if (nb_tilex == 32 && nb_tiley == 64)
-      	mapblock = ((j >> 5) << 11);
-      else
-        mapblock = ((j >> 5) << 12);
+      j = (jj + Tile16Row[bg]) & 63;
+      mapblock = (j >> 5) * ((sc & 1) ? 0x1000 : 0x800);
   	  map_ptr = (uint16 *)(SNESC.VRAM+map_address+(j&31)*64+mapblock);
-      for (i=0; i<nb_tilex; i++) {
+      j &= 31;
+      for (ii=0; ii<nb_tilex; ii++) {
+        i = (ii + Tile16Col[bg]) & 63;
         tilenb = map_ptr[(i&31)+((i >> 5) << 10)];
+        i &= 31;
         
         p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14; tilenb &= 0x3ff;
         
-        if (!tiles_def[tilenb]) //Little trick ;)     
-        {
+        /* Each of the four 8x8 tiles is checked: a VRAM write can
+           invalidate one of them alone. */
+        if (!TILE_DEF(tilenb))
         	add_tile(GFX.tile_address[bg], vram_addr, tilenb);
+        if (!TILE_DEF((tilenb+1)&1023))
         	add_tile(GFX.tile_address[bg], vram_addr, (tilenb+1)&1023);
+        if (!TILE_DEF((tilenb+16)&1023))
         	add_tile(GFX.tile_address[bg], vram_addr, (tilenb+16)&1023);
+        if (!TILE_DEF((tilenb+17)&1023))
         	add_tile(GFX.tile_address[bg], vram_addr, (tilenb+17)&1023);
-        }
         
         if (f == 0) 
         {
@@ -889,6 +1056,265 @@ void	draw_plane(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
   }
 }
 
+/*
+ * BG3 priority per tile (mode 1 with $2105 bit 3).
+ *
+ * On the SNES, that bit puts only the *high* priority tiles of BG3 in front
+ * of everything; its low priority tiles stay at the very back. A DS layer
+ * has one priority, so when the BG3 map mixes both kinds, the map is split:
+ * high tiles stay on the BG3 layer (DS BG2, front), low tiles go to a copy
+ * shown by the free DS BG3 layer at the back. Each map keeps a transparent
+ * tile where the other one has a tile.
+ */
+int		BG3Split = 0;			/* the split maps are in use */
+static int	BG3BackSlot = 0;	/* DS map slot of the back map */
+static int	BG3BackBlocks = 0;	/* its size, in 2 KiB blocks */
+#define BG3_BACK_MARK 0xFE		/* map_def value of its blocks */
+int		BG3SplitCount = 0;		/* splits done (statistics) */
+
+/* Is the 2 KiB map block 'slot' a map of BG1..BG3, as the SNES map or as
+   a duplicate (map_duplicate*)? */
+static int BG3_slot_is_map(int slot)
+{
+	static const uint8 nb[4] = { 1, 2, 2, 4 };
+	int bg;
+
+	for (bg = 0; bg < 3; bg++)
+	{
+		int base = GFX.map_slot[bg], n = nb[PPU_PORT[0x07+bg]&3];
+
+		if (slot >= base && slot < base + n)
+			return 1;
+		base = GFX.map_slot_ds[bg];
+		if (base != GFX.map_slot[bg] && slot >= base && slot < base + 4)
+			return 1;
+	}
+	return 0;
+}
+
+/* The back map stays usable while no BG map takes its blocks. A VRAM write
+   in a block clears its map_def entry (check_tile), as the SNES can put
+   tiles there: that does not touch the DS map, so the mark is put back. */
+static int BG3_back_valid(void)
+{
+	int k;
+
+	if (!BG3BackBlocks)
+		return 0;
+	for (k = 0; k < BG3BackBlocks; k++)
+	{
+		int v = GFX.map_def[BG3BackSlot+k];
+
+		if ((v != BG3_BACK_MARK && v != 0) || BG3_slot_is_map(BG3BackSlot+k))
+			return 0;
+	}
+	for (k = 0; k < BG3BackBlocks; k++)
+		GFX.map_def[BG3BackSlot+k] = BG3_BACK_MARK;
+	return 1;
+}
+
+static void BG3_back_release(void)
+{
+	int k;
+
+	for (k = 0; k < BG3BackBlocks; k++)
+		if (GFX.map_def[BG3BackSlot+k] == BG3_BACK_MARK)
+			GFX.map_def[BG3BackSlot+k] = 0;
+	BG3BackBlocks = 0;
+}
+
+static int BG3_back_alloc(int blocks)
+{
+	int i, k;
+
+	if (BG3BackBlocks == blocks && BG3_back_valid())
+		return 1;
+	BG3_back_release();
+	for (i = 8; i + blocks <= 32; i++)
+	{
+		for (k = 0; k < blocks; k++)
+			if (GFX.map_def[i+k] != 0 || BG3_slot_is_map(i+k))
+				break;
+		if (k == blocks)
+		{
+			for (k = 0; k < blocks; k++)
+				GFX.map_def[i+k] = BG3_BACK_MARK;
+			BG3BackSlot = i;
+			BG3BackBlocks = blocks;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* A 2bpp tile of BG3 with no pixel set, converted for the DS; -1 if none. */
+static int BG3_blank_tile(uint16 *vram_addr)
+{
+	int t, k;
+
+	for (t = 0; t < 1024; t++)
+	{
+		const uint8 *b = SNESC.VRAM + ((GFX.tile_address[2] + t*16) & 0xFFFF);
+
+		for (k = 0; k < 16 && !b[k]; k++)
+			;
+		if (k == 16)
+		{
+			add_tile_2(GFX.tile_address[2], vram_addr, t);
+			return t;
+		}
+	}
+	return -1;
+}
+
+static int     BG3Blank;
+
+/* Before BG3 is drawn: does its map need the split? If so, the back map is
+   ready and BG3 is drawn into it (BG3_split_finish moves the high tiles
+   to the front map). */
+static int BG3_split_prepare(int nb_tilex, int nb_tiley, int tile_size)
+{
+	const uint16 *vr = (const uint16 *)SNESC.VRAM;
+	int w = (GFX.map_slot[2]<<11)/2;
+	int n = nb_tilex*nb_tiley, i, high = 0, low = 0;
+	t_TileZone *zone;
+
+	for (i = 0; i < n && !(high && low); i++)
+	{
+		if (vr[(w + i) & 0x7FFF] & 0x2000) high = 1; else low = 1;
+	}
+	BG3HasHighPriorityTiles = high;
+
+	zone = SNESToDS_TileAddress[(GFX.tile_address[2]>>11)+2];
+	if ((PPU_PORT[0x05]&0x0F) != 0x09 || !high || !low ||
+	    CFG.TilePriorityBG != -1 || zone == NULL ||
+	    (tile_size != 3 && (nb_tilex != 32 || nb_tiley != 32)))
+		return 0;
+	BG3Blank = BG3_blank_tile(zone->DSVRAMAddress);
+	if (BG3Blank < 0 || !BG3_back_alloc(tile_size == 3 ? n/1024 : 4))
+		return 0;
+	BG3Blank |= 8 << 12;
+	return 1;
+}
+
+/* BG3 has been drawn into the back map. Each entry ends up in one map,
+   with the blank tile in the other. The front map only ever receives its
+   final values: the low tiles never show in front, even for a moment. */
+static void BG3_split_finish(int nb_tilex, int nb_tiley, int tile_size)
+{
+	const uint16 *vr = (const uint16 *)SNESC.VRAM;
+	int w = (GFX.map_slot[2]<<11)/2;
+	int n = nb_tilex*nb_tiley, i, j;
+	uint16 *front = (uint16 *)BG_MAP_RAM(GFX.map_slot_ds[2]);
+	uint16 *back = (uint16 *)BG_MAP_RAM(BG3BackSlot);
+	uint16 blank = BG3Blank;
+
+	if (tile_size == 3)
+	{
+		/* 8 px tiles: the DS map has the layout of the SNES map */
+		for (i = 0; i < n; i++)
+		{
+			if (vr[(w + i) & 0x7FFF] & 0x2000)
+			{
+				front[i] = back[i];
+				back[i] = blank;
+			}
+			else
+				front[i] = blank;
+		}
+	}
+	else
+	{
+		/* 16 px tiles: each SNES entry gives 2x2 entries of a 64x64 DS map
+		   (see PPU_setMap) */
+		for (j = 0; j < 32; j++)
+			for (i = 0; i < 32; i++)
+			{
+				int hi = vr[(w + j*32 + i) & 0x7FFF] & 0x2000;
+				int y, x;
+
+				for (y = j*2; y < j*2+2; y++)
+					for (x = i*2; x < i*2+2; x++)
+					{
+						int d = (x&31) + (y&31)*32 + ((x>>5)<<10) + ((y>>5)<<11);
+
+						if (hi)
+						{
+							front[d] = back[d];
+							back[d] = blank;
+						}
+						else
+							front[d] = blank;
+					}
+			}
+	}
+	BG3Split = 1;
+	BG3SplitCount++;
+}
+
+/* Is a tile of BG1 all transparent? (bpp = 2, 4 or 8) */
+static int BG1_tile_empty(int tilenb, int bpp)
+{
+	const uint32 *t = (const uint32 *)(SNESC.VRAM +
+		((GFX.tile_address[0] + (tilenb & 1023)*8*bpp) & 0xFFFF));
+	int k;
+
+	for (k = 0; k < 2*bpp; k++)
+		if (t[k])
+			return 0;
+	return 1;
+}
+
+/* Sets BG1AllHigh: BG1 has high priority tiles and no visible low one. */
+static void BG1_scan_priority(int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
+{
+	const uint16 *vr = (const uint16 *)SNESC.VRAM;
+	int w = (GFX.map_slot[0]<<11)/2;
+	int n = nb_tilex*nb_tiley, i, high = 0;
+
+	BG1AllHigh = 0;
+	for (i = 0; i < n; i++)
+	{
+		int e = vr[(w + i) & 0x7FFF], t = e & 0x3FF;
+
+		if (e & 0x2000)
+		{
+			high = 1;
+			continue;
+		}
+		if (!BG1_tile_empty(t, bg_mode))
+			return;
+		if (tile_size != 3 && (!BG1_tile_empty(t+1, bg_mode) ||
+		    !BG1_tile_empty(t+16, bg_mode) || !BG1_tile_empty(t+17, bg_mode)))
+			return;
+	}
+	BG1AllHigh = high;
+}
+
+void	draw_plane(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
+{
+  if (bg != 2)
+  {
+    if (bg == 0)
+      BG1_scan_priority(bg_mode, nb_tilex, nb_tiley, tile_size);
+    draw_plane_body(bg, bg_mode, nb_tilex, nb_tiley, tile_size);
+    return;
+  }
+  if (BG3_split_prepare(nb_tilex, nb_tiley, tile_size))
+  {
+    BG3DrawTarget = (uint16 *)BG_MAP_RAM(BG3BackSlot);
+    draw_plane_body(bg, bg_mode, nb_tilex, nb_tiley, tile_size);
+    BG3DrawTarget = NULL;
+    BG3_split_finish(nb_tilex, nb_tiley, tile_size);
+  }
+  else
+  {
+    BG3Split = 0;
+    BG3_back_release();
+    draw_plane_body(bg, bg_mode, nb_tilex, nb_tiley, tile_size);
+  }
+}
+
 void	draw_plane_withpriority(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
 {
   int		i, map_address;
@@ -896,6 +1322,7 @@ void	draw_plane_withpriority(int bg, int bg_mode, int nb_tilex, int nb_tiley, in
   uint16	*map_ptr;
   uint16	*ds_map_ptr1, *ds_map_ptr2;
   uint8		*tiles_def = NULL;
+  int		def_base = 0, def_mask = 0;
   void	 	(*add_tile)(int tilebase, uint16 *vram_addr, int tilenb) = NULL;
   int 		tile_zone = (GFX.tile_address[bg]>>13);
 	
@@ -905,29 +1332,29 @@ void	draw_plane_withpriority(int bg, int bg_mode, int nb_tilex, int nb_tiley, in
   
   switch (bg_mode) {
   	case 2 : 
-  		tiles_def = GFX.tiles2b_def+GFX.tile_address[bg]/16;
+  		tiles_def = GFX.tiles2b_def; def_base = GFX.tile_address[bg]/16; def_mask = 4095;
   		add_tile = add_tile_2;
 
-	    GFX.tiles_def[tile_zone+0] &= 0xF;
-  		GFX.tiles_def[tile_zone+0] |= ((tile_zone+1)<<4)|(1 << bg);
-  		GFX.tiles_def[tile_zone+1] &= 0xF;
-  		GFX.tiles_def[tile_zone+1] |= ((tile_zone+1)<<4)|(1 << bg);  
+	    GFX.tiles_def[(tile_zone+0)&7] &= 0xF;
+  		GFX.tiles_def[(tile_zone+0)&7] |= ((tile_zone+1)<<4)|(1 << bg);
+  		GFX.tiles_def[(tile_zone+1)&7] &= 0xF;
+  		GFX.tiles_def[(tile_zone+1)&7] |= ((tile_zone+1)<<4)|(1 << bg);  
   		break;
   	case 4 : 
-  		tiles_def = GFX.tiles4b_def+GFX.tile_address[bg]/32;
+  		tiles_def = GFX.tiles4b_def; def_base = GFX.tile_address[bg]/32; def_mask = 2047;
   		add_tile = add_tile_4;
 
-	    GFX.tiles_def[tile_zone+0] &= 0xF;
-  		GFX.tiles_def[tile_zone+0] |= ((tile_zone+1)<<4)|(1 << bg);
-  		GFX.tiles_def[tile_zone+1] &= 0xF;
-  		GFX.tiles_def[tile_zone+1] |= ((tile_zone+1)<<4)|(1 << bg);  
-	    GFX.tiles_def[tile_zone+2] &= 0xF;
-  		GFX.tiles_def[tile_zone+2] |= ((tile_zone+1)<<4)|(1 << bg);
-  		GFX.tiles_def[tile_zone+3] &= 0xF;
-  		GFX.tiles_def[tile_zone+3] |= ((tile_zone+1)<<4)|(1 << bg);  
+	    GFX.tiles_def[(tile_zone+0)&7] &= 0xF;
+  		GFX.tiles_def[(tile_zone+0)&7] |= ((tile_zone+1)<<4)|(1 << bg);
+  		GFX.tiles_def[(tile_zone+1)&7] &= 0xF;
+  		GFX.tiles_def[(tile_zone+1)&7] |= ((tile_zone+1)<<4)|(1 << bg);  
+	    GFX.tiles_def[(tile_zone+2)&7] &= 0xF;
+  		GFX.tiles_def[(tile_zone+2)&7] |= ((tile_zone+1)<<4)|(1 << bg);
+  		GFX.tiles_def[(tile_zone+3)&7] &= 0xF;
+  		GFX.tiles_def[(tile_zone+3)&7] |= ((tile_zone+1)<<4)|(1 << bg);  
   		break;
   	case 8 : 
-  		tiles_def = GFX.tiles8b_def+GFX.tile_address[bg]/64;
+  		tiles_def = GFX.tiles8b_def; def_base = GFX.tile_address[bg]/64; def_mask = 1023;
   		add_tile = add_tile_8;		
   		break;
   }
@@ -951,7 +1378,7 @@ void	draw_plane_withpriority(int bg, int bg_mode, int nb_tilex, int nb_tiley, in
   		p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14;
   		pr = (tilenb&0x2000);
   	    tilenb &= 0x3ff;
-  		if (!tiles_def[tilenb])
+  		if (!TILE_DEF(tilenb))
   			add_tile(GFX.tile_address[bg], vram_addr, tilenb);
   			
   		if (pr) // High priority
@@ -1037,7 +1464,8 @@ void draw_plane_32_30(unsigned char bg, unsigned char bg_mode)
 {
   int nb_tilex, nb_tiley;
   int tile_size;
-  if ((GFX.map_def[GFX.map_slot[bg]] & (1<<bg)) && 
+  int moved = plane_check(bg);
+  if (!moved && (GFX.map_def[GFX.map_slot[bg]] & (1<<bg)) &&
   	  (GFX.tiles_def[GFX.tile_address[bg]>>13] & (1<<bg)))
   {
   	if (!(PPU_PORT[0x05]&(0x10 << bg)))
@@ -1058,10 +1486,10 @@ void draw_plane_32_30(unsigned char bg, unsigned char bg_mode)
   GFX.map_def[GFX.map_slot[bg]] |= (1 << bg);
   
 /*  int tile_zone = (GFX.tile_address[bg]>>13);
-  GFX.tiles_def[tile_zone+0] &= 0xF;
-  GFX.tiles_def[tile_zone+0] |= (GFX.tile_address[bg]>>9)|(1 << bg);
-  GFX.tiles_def[tile_zone+1] &= 0xF;
-  GFX.tiles_def[tile_zone+1] |= (GFX.tile_address[bg]>>9)|(1 << bg);*/
+  GFX.tiles_def[(tile_zone+0)&7] &= 0xF;
+  GFX.tiles_def[(tile_zone+0)&7] |= (GFX.tile_address[bg]>>9)|(1 << bg);
+  GFX.tiles_def[(tile_zone+1)&7] &= 0xF;
+  GFX.tiles_def[(tile_zone+1)&7] |= (GFX.tile_address[bg]>>9)|(1 << bg);*/
   
   if (PPU_PORT[0x05]&(0x10 << bg)) {
   	GFX.map_slot_ds[bg] = map_duplicate4(GFX.map_slot[bg]);
@@ -1095,7 +1523,8 @@ void draw_plane_64_30(unsigned char bg, unsigned char bg_mode)
 {
   int 	nb_tilex, nb_tiley;
   int	tile_size;
-  if ((GFX.map_def[GFX.map_slot[bg]]   & (1<<bg)) &&
+  int moved = plane_check(bg);
+  if (!moved && (GFX.map_def[GFX.map_slot[bg]]   & (1<<bg)) &&
   	  (GFX.map_def[GFX.map_slot[bg]+1] & (1<<bg)) &&
   	  (GFX.tiles_def[GFX.tile_address[bg]>>13] & (1<<bg)))
   {
@@ -1111,10 +1540,10 @@ void draw_plane_64_30(unsigned char bg, unsigned char bg_mode)
   
   //GFX.tiles_def[GFX.tile_address[bg]>>13] |= (1 << bg);
 /*  int tile_zone = (GFX.tile_address[bg]>>13);
-  GFX.tiles_def[tile_zone+0] &= 0xF;
-  GFX.tiles_def[tile_zone+0] |= (GFX.tile_address[bg]>>9)|(1 << bg);
-  GFX.tiles_def[tile_zone+1] &= 0xF;
-  GFX.tiles_def[tile_zone+1] |= (GFX.tile_address[bg]>>9)|(1 << bg);*/
+  GFX.tiles_def[(tile_zone+0)&7] &= 0xF;
+  GFX.tiles_def[(tile_zone+0)&7] |= (GFX.tile_address[bg]>>9)|(1 << bg);
+  GFX.tiles_def[(tile_zone+1)&7] &= 0xF;
+  GFX.tiles_def[(tile_zone+1)&7] |= (GFX.tile_address[bg]>>9)|(1 << bg);*/
   
   if (PPU_PORT[0x05]&(0x10 << bg)) {
   	GFX.map_slot_ds[bg] = map_duplicate4(GFX.map_slot[bg]);
@@ -1140,9 +1569,10 @@ void draw_plane_64_30(unsigned char bg, unsigned char bg_mode)
 void draw_plane_32_60(unsigned char bg, unsigned char bg_mode)
 {
   int 	nb_tilex, nb_tiley;
-  int	tile_size;  
+  int	tile_size;
+  int moved = plane_check(bg);
 
-  if ((GFX.map_def[GFX.map_slot[bg]]   & (1<<bg)) &&
+  if (!moved && (GFX.map_def[GFX.map_slot[bg]]   & (1<<bg)) &&
   	  (GFX.map_def[GFX.map_slot[bg]+1] & (1<<bg)) && 
   	  (GFX.tiles_def[GFX.tile_address[bg]>>13] & (1<<bg)))
   {
@@ -1157,10 +1587,10 @@ void draw_plane_32_60(unsigned char bg, unsigned char bg_mode)
   GFX.map_def[GFX.map_slot[bg]+1] |= (1 << bg);
   
 /*  int tile_zone = (GFX.tile_address[bg]>>13);
-  GFX.tiles_def[tile_zone+0] &= 0xF;
-  GFX.tiles_def[tile_zone+0] |= (GFX.tile_address[bg]>>9)|(1 << bg);
-  GFX.tiles_def[tile_zone+1] &= 0xF;
-  GFX.tiles_def[tile_zone+1] |= (GFX.tile_address[bg]>>9)|(1 << bg);*/  
+  GFX.tiles_def[(tile_zone+0)&7] &= 0xF;
+  GFX.tiles_def[(tile_zone+0)&7] |= (GFX.tile_address[bg]>>9)|(1 << bg);
+  GFX.tiles_def[(tile_zone+1)&7] &= 0xF;
+  GFX.tiles_def[(tile_zone+1)&7] |= (GFX.tile_address[bg]>>9)|(1 << bg);*/  
   //GFX.tiles_def[GFX.tile_address[bg]>>13] |= (1 << bg);
 
   if (PPU_PORT[0x05]&(0x10 << bg)) {
@@ -1181,9 +1611,10 @@ void draw_plane_32_60(unsigned char bg, unsigned char bg_mode)
 void draw_plane_64_60(unsigned char bg, unsigned char bg_mode)
 {
   int 	nb_tilex, nb_tiley;
-  int	tile_size;  
-  
-  if ((GFX.map_def[GFX.map_slot[bg]]   & (1<<bg)) &&
+  int	tile_size;
+  int moved = plane_check(bg);
+
+  if (!moved && (GFX.map_def[GFX.map_slot[bg]]   & (1<<bg)) &&
   	  (GFX.map_def[GFX.map_slot[bg]+1] & (1<<bg)) && 
   	  (GFX.map_def[GFX.map_slot[bg]+2] & (1<<bg)) &&
   	  (GFX.map_def[GFX.map_slot[bg]+3] & (1<<bg)) &&
@@ -1286,6 +1717,12 @@ void draw_sprites(/*unsigned char pf*/)
 			
 			sprite.palette = GFX.spr_info[i].palette;
 			sprite.pr = CFG.SpritePr[GFX.spr_info[i].pf_priority];
+			/* BG1 moved to DS priority 0 (BG1AllHigh): the priority 3
+			   sprites stay in front of it */
+			if (GFX.spr_info[i].pf_priority == 3 && BG1AllHigh &&
+			    CFG.LayersConf == 0 && CFG.TilePriorityBG == -1 &&
+			    !(PPU_PORT[0x05]&8))
+				sprite.pr = 0;
 
 			spr_size = GFX.spr_info_ext[i>>2]&(1<<((i&0x3)<<1)+1);
 
@@ -1454,6 +1891,13 @@ void renderMode1(NB_BG, MODE_1, MODE_2, MODE_3, MODE_4)
 {
    uint32 SB;
 
+   /* BG3 split maps (see BG3_split): redraw BG3 if they are not usable */
+   if (BG3Split && ((PPU_PORT[0x05]&7) != 1 || !BG3_back_valid()))
+   {
+     BG3Split = 0;
+     GFX.map_def[GFX.map_slot[2]] &= ~(1<<2);
+   }
+
    SB = (PPU_PORT[0x2D]|PPU_PORT[0x2C])&CFG.BG_Layer&((1<<NB_BG)-1);
    
    if ((SB&0x08)) {
@@ -1535,8 +1979,12 @@ void PPU_RenderLineMode1(uint32 NB_BG, uint32 MODE_1, uint32 MODE_2, uint32 MODE
   	if (SB&0x01) order[0] = 1; // BG1 high
   } 
 
+  /* BG1 made of high priority tiles only: in front of the priority 2
+     sprites (they are at DS priority 1); see BG1AllHigh */
+  if (CFG.TilePriorityBG == -1 && (SB&0x01) && BG1AllHigh && !(PPU_PORT[0x05]&8)) order[0] = 0;
+
   /* SPRITE MAINSCREEN : 1 0 */
-  if ((SB&0x04) && (PPU_PORT[0x05]&8) && BG3TilePriority > 0) order[2] = 0;
+  if ((SB&0x04) && (PPU_PORT[0x05]&8) && BG3TilePriority > 0 && BG3HasHighPriorityTiles) order[2] = 0;
 
   }
   else
@@ -1559,6 +2007,14 @@ void PPU_RenderLineMode1(uint32 NB_BG, uint32 MODE_1, uint32 MODE_2, uint32 MODE
   	
   } else
   	l->lBG3_CR = BG_MOSAIC_ON |0;
+
+  if (BG3Split && CFG.TilePriorityBG == -1 && (SB & 0x04) && (PPU_PORT[0x05]&7) == 1)
+  {
+  	/* low priority tiles of BG3, behind everything (see BG3_split) */
+  	SB |= 0x08;
+  	l->lBG3_CR = BG_MOSAIC_ON | BG_COLOR_16 | (order[2] == 0 ? 3 : order[2]) |
+  		(BG3BackSlot<<8) | (GFX.tile_slot[2]<<2) | GFX.map_size[2];
+  }
   
   // FIXME: should block interrupt here
   l->lDISPLAY_CR = MODE_0_2D | DISPLAY_SPR_2D | (SB << 8);
@@ -1581,6 +2037,11 @@ void PPU_RenderLineMode1(uint32 NB_BG, uint32 MODE_1, uint32 MODE_2, uint32 MODE
   	int source = PPU_PORT[0x2C]&PPU_PORT[0x31]&0x1F;
   	int destination = PPU_PORT[0x2D]&0x1F;
   	
+  	if (BG3Split && CFG.TilePriorityBG == -1)
+  	{
+  		if (source & 0x04) source |= 0x08;
+  		if (destination & 0x04) destination |= 0x08;
+  	}
   	if (CFG.TilePriorityBG != -1)
   	{
   		if (source & (CFG.TilePriorityBG+1)) source |= 0x08;
@@ -1878,7 +2339,7 @@ void	PPU_line_handle_BG3()
 	  order=3;
 	  SB = PPU_PORT[0x2C]&CFG.BG_Layer&0xF;
 	  if ((PPU_PORT[0x2D]&CFG.BG_Layer&0xF) && (SB&0x04)) order = 2;
-	  if ((SB&0x04) && (PPU_PORT[0x05]&8) && BG3TilePriority > 0) order = 0;
+	  if ((SB&0x04) && (PPU_PORT[0x05]&8) && BG3TilePriority > 0 && BG3HasHighPriorityTiles) order = 0;
 	}
 	else
 	{
@@ -1896,6 +2357,7 @@ void	PPU_line_handle_BG3()
 			l->lBG2_Y0 = PPU_PORT[(0x0E)+(2<<1)]+GFX.BG3YScroll+CFG.BG3Squish*8;
 	} else
 	l->lBG2_Y0 = PPU_PORT[(0x0E)+(2<<1)]+GFX.BG3YScroll;
+	if (BG3Split && CFG.TilePriorityBG == -1) { l->lBG3_X0 = l->lBG2_X0; l->lBG3_Y0 = l->lBG2_Y0; }
   }
 }
 
@@ -1910,17 +2372,20 @@ void	PPU_line_render()
 			PPU_line_handle_BG3();
 	}
 	
-	y = SNES.V_Count-GFX.YScroll;	
+	y = SNES.V_Count-GFX.YScroll;
 	if (y < 0 || y >= 192)
 		return;
 	l = &GFX.lineInfo[y];
-	
+	if (y == 0)
+		scroll_range_frame();
+
 	if (((PPU_PORT[0x00]&0x80)) || !(PPU_PORT[0x00]&0x0f)) // Line hidden
 	{
 		l->mode = -1;
 		return;
 	}
 	GFX.was_not_blanked = 1;
+	scroll_range_line();
 	
 	// Sprite address change detection
 	// If sprite address change is outside DS's screen, put the event at line #0
@@ -1981,6 +2446,7 @@ void	PPU_line_render()
     {
     l->lBG2_X0 = PPU_PORT[(0x0D)+(2<<1)];
     l->lBG2_Y0 = PPU_PORT[(0x0E)+(2<<1)]+GFX.BG3YScroll;
+    if (BG3Split && CFG.TilePriorityBG == -1) { l->lBG3_X0 = l->lBG2_X0; l->lBG3_Y0 = l->lBG2_Y0; }
     }
 /*    l->lBG3_X0 = PPU_PORT[(0x0D)+(3<<1)];
     l->lBG3_Y0 = PPU_PORT[(0x0E)+(3<<1)]+16;*/
@@ -2085,6 +2551,7 @@ void	PPU_line_render_scaled()
 	l->lBG0_Y0 = PPU_PORT[(0x0E)+(0<<1)]+offset+y/per_px;
 	l->lBG1_Y0 = PPU_PORT[(0x0E)+(1<<1)]+offset+y/per_px;
 	l->lBG2_Y0 = PPU_PORT[(0x0E)+(2<<1)]+offset+y/per_px;
+	if (BG3Split && CFG.TilePriorityBG == -1) { l->lBG3_X0 = l->lBG2_X0; l->lBG3_Y0 = l->lBG2_Y0; }
 
 	if (CFG.TilePriorityBG != -1)
     {
@@ -2108,6 +2575,8 @@ void	PPU_line_render_scaled()
     }
 }
 
+int PPU_deferred_draw = 0;	/* draw_screen() called late, see below */
+
 void draw_screen()
 {
 	if (GFX.was_not_blanked == 0){
@@ -2122,6 +2591,17 @@ void draw_screen()
     {
     	if ((!GFX.v_blank) && (CFG.WaitVBlank != 1))
     	{
+    		/* The drawing waits for the next DS V-blank, which comes at any
+    		   line of the next SNES frame: OAM and OBJ tiles may then be half
+    		   updated (Yoshi's Island writes OAM at line 221 from an IRQ and
+    		   the tiles in the NMI: Yoshi showed mixed poses). Sprites are
+    		   taken now, at the end of the SNES V-blank, and the deferred
+    		   draw leaves them alone. */
+    		if (GFX.Sprites_table_dirty)
+    		{
+    			draw_sprites();
+    			GFX.Sprites_table_dirty = 0;
+    		}
     		GFX.need_update = 1;
     		return;
     	}
@@ -2144,8 +2624,8 @@ void draw_screen()
 	}
 
     PPU_updateCache();
-    
-    if (GFX.Sprites_table_dirty)
+
+    if (GFX.Sprites_table_dirty && !PPU_deferred_draw)
     {
   	  draw_sprites();
       GFX.Sprites_table_dirty = 0;  	

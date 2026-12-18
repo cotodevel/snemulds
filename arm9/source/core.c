@@ -32,6 +32,7 @@ GNU General Public License for more details.
 #include "conf.h"
 #include "core.h"
 #include "main.h"
+#include "autotest.h"
 
 int	SPC700_emu;
 
@@ -223,20 +224,28 @@ int	PPU_fastDMA_2118_1(int offs, int bank, int len)
 		{
 			// Very fast DMA mode 1!!!!
 //			fprintf(SNES.flog,"Very fast!");
-			memcpy(SNESC.VRAM+((PPU_PORT[0x16]<<1)&0xFFFF), ptr, len);
-			for (i = 0; i < len; i += 2)
+			/* Like the $2118/$2119 writes, only data that changes
+			   invalidates the converted tiles and maps: games often send
+			   the same map again every frame. */
+			uint8 *dst = SNESC.VRAM+((PPU_PORT[0x16]<<1)&0xFFFF);
+			for (i = 0; i < len; i += 16)
 			{
-				if ((i & 15) == 0) 
+				int n = (len - i < 16) ? len - i : 16;
+				if (memcmp(dst+i, ptr+i, n) != 0)
+				{
 					check_tile();
-				PPU_PORT[0x16]++;
+					memcpy(dst+i, ptr+i, n);
+				}
+				PPU_PORT[0x16] += (n+1) >> 1;
 			}
 			return offs+len;
 		}
 		for (i = 0; i < len; i+=2)
 		{
-//			if ((i & 15) == 0) 
-				check_tile();			
-			SNESC.VRAM[(PPU_PORT[0x16]<<1)&0xFFFF] = ptr[i];   
+			if (SNESC.VRAM[(PPU_PORT[0x16]<<1)&0xFFFF] != ptr[i] ||
+			    SNESC.VRAM[((PPU_PORT[0x16]<<1)+1)&0xFFFF] != ptr[i+1])
+				check_tile();
+			SNESC.VRAM[(PPU_PORT[0x16]<<1)&0xFFFF] = ptr[i];
 			SNESC.VRAM[((PPU_PORT[0x16]<<1)+1)&0xFFFF] = ptr[i+1];
 			if (!GFX.FS_incr) {
 				PPU_PORT[0x16] += GFX.SC_incr;
@@ -257,7 +266,7 @@ int	PPU_fastDMA_2118_1(int offs, int bank, int len)
 	{
 		for (i = 0; i < len; i+=2)
 		{
-//			if ((i & 15) == 0) 
+			if (SNESC.VRAM[(PPU_PORT[0x16]<<1)&0xFFFF] != ptr[i])
 				check_tile();
 			SNESC.VRAM[(PPU_PORT[0x16]<<1)&0xFFFF] = ptr[i];
 			PPU_PORT[0x16] += GFX.SC_incr;
@@ -271,8 +280,10 @@ int	PPU_fastDMA_2118_1(int offs, int bank, int len)
 						PPU_PORT[0x16] -= 8*GFX.FS_incr-1;
 				}
 			}
+			if (SNESC.VRAM[((PPU_PORT[0x16]<<1)+1)&0xFFFF] != ptr[i+1])
+				check_tile();
 			SNESC.VRAM[((PPU_PORT[0x16]<<1)+1)&0xFFFF] = ptr[i+1];
-		} 
+		}
 	}
 	return offs+len;
 }
@@ -332,6 +343,10 @@ void DMA_transfert(uchar port)
       }
     }
   } else {
+#ifdef SNEMULDS_AUTOTEST
+    if ((DMA_bank == 0x7E || DMA_bank < 0x40) && DMA_address < 0x100)
+      autotest_log("WATCH DMA%d B->A $%02X:%04X len %u from $%04X", port, DMA_bank, DMA_address, DMA_len, PPU_port);
+#endif
     for (tmp = 0;tmp<DMA_len;tmp++) {
       switch (DMA_info & 7) {
         case 0x00 :
@@ -855,7 +870,7 @@ void	W2104(uint32 addr, uint32 value)
              if (GFX.spr_info_ext[(PPU_PORT[0x02]<<1)+1-0x200] != value)
                {
                  GFX.spr_info_ext[(PPU_PORT[0x02]<<1)+1-0x200] = value;
-                 GFX.Sprites_table_dirty = 1;
+                 GFX.Sprites_table_dirty = 1; AT_NOTE_OAM();
                }
              PPU_PORT[0x02]++;
              if (PPU_PORT[0x02] == 0x110)
@@ -865,7 +880,7 @@ void	W2104(uint32 addr, uint32 value)
              if (GFX.spr_info_ext[(PPU_PORT[0x02]<<1)-0x200] != value)
                {
                  GFX.spr_info_ext[(PPU_PORT[0x02]<<1)-0x200] = value;
-                 GFX.Sprites_table_dirty = 1;
+                 GFX.Sprites_table_dirty = 1; AT_NOTE_OAM();
                }
              GFX.OAM_upper_byte = 1;
            }
@@ -874,7 +889,7 @@ void	W2104(uint32 addr, uint32 value)
              if (((uchar *)GFX.spr_info)[(PPU_PORT[0x02]<<1)+1] != value)
                {
                  ((uchar *)GFX.spr_info)[(PPU_PORT[0x02]<<1)+1] = value;
-                 GFX.Sprites_table_dirty = 1;
+                 GFX.Sprites_table_dirty = 1; AT_NOTE_OAM();
                }
              PPU_PORT[0x02]++;
              GFX.OAM_upper_byte = 0;
@@ -882,7 +897,7 @@ void	W2104(uint32 addr, uint32 value)
              if (((uchar *)GFX.spr_info)[(PPU_PORT[0x02]<<1)] != value)
                {
                  ((uchar *)GFX.spr_info)[(PPU_PORT[0x02]<<1)] = value;
-                 GFX.Sprites_table_dirty = 1;
+                 GFX.Sprites_table_dirty = 1; AT_NOTE_OAM();
                }
              GFX.OAM_upper_byte = 1;
            }
@@ -1227,6 +1242,8 @@ void	W2122(uint32 addr, uint32 value)
 //Window Registers:
 //SNES Window 1 == GBA Window 0
 //SNES Window 2 == GBA Window 1
+//WIN0H/WIN1H cannot be read back (write-only): their two halves are kept here.
+static uint8 win_x1[2], win_x2[2];
 
 //2126h - WH0 - Window 1 Left Position (X1) (W)
 #if (defined(__GNUC__) && !defined(__clang__))
@@ -1245,8 +1262,8 @@ void	W2126(uint32 addr, u32 val)
   //0-7   X2, Rightmost coordinate of window, plus 1
   //8-15  X1, Leftmost coordinate of window
   vu16 * WIN0H_ = (vu16 *)0x4000040;
-  vu16 regs = (*WIN0H_) & 0xFF; //Preserve X2
-  *WIN0H_ = (regs | (WH0 << 8));
+  win_x1[0] = WH0; //WIN0H is write-only: X2 is kept in win_x2
+  *WIN0H_ = (win_x2[0] | (WH0 << 8));
 }
 
 //2127h - WH1 - Window 1 Right Position (X2) (W)
@@ -1266,8 +1283,8 @@ void	W2127(uint32 addr, u32 val)
   //0-7   X2, Rightmost coordinate of window, plus 1
   //8-15  X1, Leftmost coordinate of window
   vu16 * WIN0H_ = (vu16 *)0x4000040;
-  vu16 regs = (*WIN0H_) & 0xFF00; //Preserve X1
-  *WIN0H_ = (regs | WH1);
+  win_x2[0] = WH1; //WIN0H is write-only: X1 is kept in win_x1
+  *WIN0H_ = ((win_x1[0] << 8) | WH1);
 }
 
 //2128h - WH2 - Window 2 Left Position (X1) (W)
@@ -1287,8 +1304,8 @@ void	W2128(uint32 addr, u32 val)
   //0-7   X2, Rightmost coordinate of window, plus 1
   //8-15  X1, Leftmost coordinate of window
   vu16 * WIN1H_ = (vu16 *)0x4000042;
-  vu16 regs = (*WIN1H_) & 0xFF; //Preserve X2
-  *WIN1H_ = (regs | (WH2 << 8));
+  win_x1[1] = WH2; //WIN1H is write-only: X2 is kept in win_x2
+  *WIN1H_ = (win_x2[1] | (WH2 << 8));
 }
 
 //2129h - WH3 - Window 2 Right Position (X2) (W)
@@ -1308,8 +1325,8 @@ void	W2129(uint32 addr, u32 val)
   //0-7   X2, Rightmost coordinate of window, plus 1
   //8-15  X1, Leftmost coordinate of window
   vu16 * WIN1H_ = (vu16 *)0x4000042;
-  vu16 regs = (*WIN1H_) & 0xFF00; //Preserve X1
-  *WIN1H_ = (regs | WH3);
+  win_x2[1] = WH3; //WIN1H is write-only: X1 is kept in win_x1
+  *WIN1H_ = ((win_x1[1] << 8) | WH3);
 }
 
 //2123h - W12SEL - Window BG1/BG2 Mask Settings (W)
@@ -1541,6 +1558,11 @@ void	W2143(uint32 addr, uint32 value)
 __attribute__((section(".itcm")))
 void	W2180(uint32 addr, uint32 value)
 {
+#ifdef SNEMULDS_AUTOTEST
+      /* T011: who writes WRAM $0060-$0077? */
+      if (PPU_PORT[0x82] == 0 && (PPU_PORT[0x83]&1) == 0 && PPU_PORT[0x81] >= 0x60 && PPU_PORT[0x81] < 0x78)
+        autotest_log("WATCH W2180 $%02X = %02X line %d", PPU_PORT[0x81], value, SNES.V_Count);
+#endif
       SNESC.RAM[PPU_PORT[0x81]+(PPU_PORT[0x82]<<8)+((PPU_PORT[0x83]&1)<<16)] = value;
       PPU_PORT[0x81] = (PPU_PORT[0x81]+1)&0xff;
       if (!PPU_PORT[0x81]) {
@@ -2015,6 +2037,10 @@ __attribute__((section(".itcm")))
 void	update_joypads()
 {
   int joypad = get_joypad();
+#ifdef SNEMULDS_AUTOTEST
+  autotest_frame();
+  joypad |= autotest_keys();
+#endif
   SNES.joypads[0] = joypad;
   SNES.joypads[0] |= 0x80000000;
   if (CFG.mouse)
@@ -2097,5 +2123,31 @@ void GoIRQ()
   
   DMA_PORT[0x11] = 0x80;
 //  if (CFG.CPU_log) fprintf(SNES.flog, "--> IRQ\n");
+}
+
+/* IRQ line held by the GSU (Super FX): same as GoIRQ() but does not touch
+   TIMEUP ($4211). Returns 1 when the CPU took the interrupt. */
+int GoIRQ_GSU()
+{
+  int taken = 0;
+
+  CPU_pack();
+
+  if (CPU.WAI_state) {
+    CPU.WAI_state = 0; CPU.PC++;
+  };
+
+  if (!(CPU.P&P_I)) {
+    pushb(CPU.PB);
+    pushw(CPU.PC);
+    pushb(CPU.P);
+    CPU.PC = CPU.IRQ;
+    CPU.PB = 0;
+    CPU.P |= P_I;
+    CPU.P &= ~P_D;
+    taken = 1;
+  }
+  CPU.unpacked = 0; // ASM registers to update
+  return taken;
 }
 

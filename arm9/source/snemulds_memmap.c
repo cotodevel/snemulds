@@ -40,6 +40,7 @@
 #ifdef ARM9
 #include "core.h"
 #include "c4.h"
+#include "superfx_glue.h"
 #include "ipcfifoTGDSUser.h"
 #include "utilsTGDS.h"
 #endif
@@ -298,6 +299,8 @@ void InitLoROMMap(int mode)
 	}
 
 	MapRAM();
+	if (CFG.SuperFX)
+		SuperFX_map();
 	FixMap();
 	WriteProtectROM();
 }
@@ -748,6 +751,8 @@ uint8 IO_getbyte(int addr, uint32 address){
 	switch ((int)addr)
 	{
 	case MAP_PPU:{
+		if (SUPERFX_IO(address))
+			return SuperFX_read(address);
 		//START_PROFILE(IOREGS, 2);
 		result= PPU_port_read(address&0xFFFF);
 		//END_PROFILE(IOREGS, 2);
@@ -793,6 +798,10 @@ void IO_setbyte(int addr, uint32 address, uint8 byte){
 	switch ((int)addr)
 	{
 	case MAP_PPU:{
+		if (SUPERFX_IO(address)) {
+			SuperFX_write(address, byte);
+			return;
+		}
 		//START_PROFILE(IOREGS, 2);
 		PPU_port_write(address&0xFFFF,byte);
 		//END_PROFILE(IOREGS, 2);
@@ -841,6 +850,8 @@ uint16 IO_getword(int addr, uint32 address)
 	switch ((int)addr)
 	{
 	case MAP_PPU:{
+		if (SUPERFX_IO(address))
+			return SuperFX_read(address) | (SuperFX_read(address+1) << 8);
 		//START_PROFILE(IOREGS, 2);
 		result= PPU_port_read(address&0xFFFF)+
 			(PPU_port_read((address+1)&0xFFFF)<<8);
@@ -889,6 +900,11 @@ void IO_setword(int addr, uint32 address, uint16 word){
 	switch ((int)addr)
 	{
 	case MAP_PPU:{
+		if (SUPERFX_IO(address)) {
+			SuperFX_write(address, word&0xFF);
+			SuperFX_write(address+1, word>>8);
+			return;
+		}
 		//START_PROFILE(IOREGS, 2);
 		PPU_port_write(address&0xFFFF,word&0xFF);
 		PPU_port_write((address+1)&0xFFFF,word>>8);

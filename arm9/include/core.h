@@ -210,6 +210,7 @@ extern void	update_joypads();
 extern void SNES_update();
 extern void GoNMI();
 extern void GoIRQ();
+extern int GoIRQ_GSU();
 
 //snes.c
 extern void	init_GFX();

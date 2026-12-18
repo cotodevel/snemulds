@@ -36,6 +36,7 @@ GNU General Public License for more details.
 #include "gfx.h"
 #include "apu.h"
 #include "cfg.h"
+#include "superfx_glue.h"
 #include "core.h"
 #include "engine.h"
 #include "apu.h"
@@ -242,7 +243,10 @@ int go()
 	{
     	if ( GFX.need_update )
     	{
+			/* sprites were taken at the end of the SNES V-blank */
+			PPU_deferred_draw = 1;
 			draw_screen();
+			PPU_deferred_draw = 0;
 			GFX.need_update = 0;
     	}
 		GFX.v_blank = 0;
@@ -275,6 +279,9 @@ int go()
     if (CPU.IsBreak) 
     	return 0;
     CPU.HCycles = NB_CYCLES;
+
+    if (CFG.SuperFX)
+      SuperFX_line();
 
     SNES.UsedCycles = 0;
  

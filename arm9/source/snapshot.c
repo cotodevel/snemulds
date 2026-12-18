@@ -27,6 +27,22 @@ GNU General Public License for more details.
 #include "gfx.h"
 #include "cfg.h"
 #include "snapshot.h"
+#include "superfx_glue.h"
+
+/* Buffer for the SPC block. SuperFX games (TWL mode) use the scratch area
+   next to the GSU RAM: a 66 KiB heap block could reach the ROM (todo/T002). */
+static u8 *snapshot_spc_buffer(void)
+{
+	if (CFG.SuperFX)
+		return SUPERFX_SCRATCH_ADDRESS;
+	return TGDSARM9Malloc(0x10200);
+}
+
+static void snapshot_spc_free(u8 *buf)
+{
+	if (buf != NULL && buf != SUPERFX_SCRATCH_ADDRESS)
+		TGDSARM9Free(buf);
+}
 
 int		get_snapshot_name(char *file, uchar nb, char *name){
 	FILE *f = NULL;
@@ -124,11 +140,11 @@ bool	read_snapshot(char *file, uchar nb){
 	}
 
 	if (CFG.Sound_output) {
-		u8 * spcFile = TGDSARM9Malloc(0x10200);
-		memset(spcFile, 0, 0x10200);
+		u8 * spcFile = snapshot_spc_buffer();
 		if(spcFile == NULL){
 			return false;
 		}
+		memset(spcFile, 0, 0x10200);
 		APU_stop(); // Make sure that the APU is *completely* stopped
 		// Read SPC file format
 		fread(spcFile, 1, 0x10200, f);
@@ -138,8 +154,12 @@ bool	read_snapshot(char *file, uchar nb){
 		//int APUOffset = fdinst->filPtr->fptr;
 		//GUI_printf("read_snapshot() : %s \n", file);
 		//GUI_printf("APU payload offset write@ %x \n", APUOffset);
-		TGDSARM9Free(spcFile);
+		snapshot_spc_free(spcFile);
 	}
+
+	// GSU (Super FX) block, after the APU one
+	if (CFG.SuperFX)
+		SuperFX_loadState(f);
 
 	TGDSARM9Free(snapshot);
 	TGDSARM9Free(header);
@@ -219,11 +239,11 @@ bool write_snapshot(char *file, unsigned char nb, const char *name){
 	fwrite(snapshot, 1, sizeof(TSnapShot), f);
 
 	if (CFG.Sound_output) {
-		u8 * spcFile = TGDSARM9Malloc(0x10200);
-		memset(spcFile, 0, 0x10200);
+		u8 * spcFile = snapshot_spc_buffer();
 		if(spcFile == NULL){
 			return false;
 		}
+		memset(spcFile, 0, 0x10200);
 		APU_pause();	//APU_stop(); // Make sure that the APU is *completely* stopped
 		APU_saveSpc(spcFile);	//blocking, wait APU init
 		//int StructFD = fileno(f);
@@ -232,9 +252,13 @@ bool write_snapshot(char *file, unsigned char nb, const char *name){
 		//GUI_printf("write_snapshot() : %s \n", file);
 		//GUI_printf("APU payload offset write@ %x \n", APUOffset);
 		fwrite(spcFile, 1, 0x10200, f);
-		TGDSARM9Free(spcFile);
+		snapshot_spc_free(spcFile);
 		APU_pause();	//restore apu
 	}
+
+	// GSU (Super FX) block, after the APU one
+	if (CFG.SuperFX)
+		SuperFX_saveState(f);
 	TGDSARM9Free(snapshot);
 	TGDSARM9Free(header);
 	fclose(f);
