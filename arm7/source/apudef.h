@@ -29,3 +29,7 @@
 #define CYCLE_SHIFT 3           @ Amount to shift cycle amounts before adding/subtracting them
 
 #define ONE_APU_CYCLE 21
+
+@ SPC cycles that run uninterrupted after a write to $F4-$F7
+@ (see ApuRun in apu.c)
+#define PORT_GUARD_CYCLES 12
