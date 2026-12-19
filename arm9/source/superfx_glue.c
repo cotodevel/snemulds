@@ -38,6 +38,8 @@ GNU General Public License for more details.
 #include "superfx_glue.h"
 
 uint8 GSU_io[GSU_IO_SIZE] __attribute__((aligned(4)));
+/* Instructions per scan line at 21.4 MHz. CLSR bit 0 = 0 gives half of it
+   (10.7 MHz): Star Fox never sets the bit, Yoshi's Island does. */
 int SuperFX_steps_per_line = 1330;
 
 extern int BG3SplitCount;       /* ppu.c */
@@ -268,7 +270,8 @@ static void SuperFX_exec(void)
 	{
 		uint32 t = SuperFX_clock();
 
-		n = gsu_run(SuperFX_steps_per_line);
+		n = gsu_run((GSU_io[GSU_IO_CLSR] & 1) ? SuperFX_steps_per_line
+		                                      : SuperFX_steps_per_line / 2);
 		st_gsu_clk += SuperFX_clock() - t;
 	}
 	st_steps += n;

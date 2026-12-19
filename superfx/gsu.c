@@ -94,6 +94,10 @@ typedef struct gsu_core
     uint8_t         rom_buffer;
     uint8_t         cache_on;
     uint16_t        last_ram_addr;
+
+    /* a program was cut by the end of a slice, with this R14 */
+    uint8_t         paused;
+    uint16_t        paused_r14;
 } gsu_core;
 
 static gsu_core gsu GSU_DATA;
@@ -172,6 +176,7 @@ int gsu_reset(const gsu_config *cfg)
 void gsu_cache_flush(void)
 {
     gsu.cache_on = 0;
+    gsu.paused = 0;
 #ifndef GSU_LEGACY_COMPAT
     if (gsu.io != NULL)
     {
@@ -209,6 +214,11 @@ void gsu_set_debug(const gsu_debug *in)
     gsu.rom_buffer = in->rom_buffer;
     gsu.cache_on = in->cache_on != 0;
     gsu.last_ram_addr = in->last_ram_addr;
+    if (gsu.io != NULL)
+    {
+        gsu.paused = (gsu.io[GSU_IO_SFR] & GSU_SFR_G) != 0;
+        gsu.paused_r14 = (uint16_t)(gsu.io[GSU_IO_R(14)] | (gsu.io[GSU_IO_R(14) + 1] << 8));
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -225,7 +235,15 @@ static int can_execute(uint32_t pbr, uint32_t pc, uint32_t cbr, uint32_t scmr, u
     if (pbr >= 0x70 && pbr <= 0x73)
         return (scmr & GSU_SCMR_RAN) != 0;  /* RAM, if the GSU owns it  */
     if (pbr < 0x40)
+    {
+#ifndef GSU_LEGACY_COMPAT
+        /* $0000-$7FFF mirrors $8000-$FFFF. A program is not started there, but
+           a slice may end there (Star Fox runs code in the mirror). */
+        if (gsu.paused)
+            return 1;
+#endif
         return pc >= 0x8000;
+    }
     return pbr < 0x60;
 }
 
@@ -376,7 +394,13 @@ uint32_t gsu_run(uint32_t max_steps)
     }
 
     sfr &= ~(uint32_t)GSU_SFR_IRQ;
-    rombuf = ROM_BYTE(r[14]);
+#ifndef GSU_LEGACY_COMPAT
+    /* The buffer is loaded when R14 is written, from the bank selected at that
+       time. A program resumed after a slice keeps it: it may have changed ROMB
+       since (Star Fox does). */
+    if (!gsu.paused || r[14] != gsu.paused_r14)
+#endif
+        rombuf = ROM_BYTE(r[14]);
 
     if (!(sfr & GSU_SFR_G))
         goto write_back;
@@ -862,6 +886,8 @@ write_back:
     gsu.rom_buffer = (uint8_t)rombuf;
     gsu.last_ram_addr = (uint16_t)lastram;
     gsu.cache_on = (uint8_t)cache_on;
+    gsu.paused = (sfr & GSU_SFR_G) != 0;
+    gsu.paused_r14 = r[14];
 
     return max_steps - left;
 }

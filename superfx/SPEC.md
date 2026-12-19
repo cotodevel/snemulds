@@ -89,8 +89,13 @@ immediate operand is not.
    - SCMR.RON is set and: PBR < `40` with R15 ≥ `$8000`; or PBR in
      `40`–`5F`; or PBR in `70`–`73` with SCMR.RAN set.
 
+   A program resumed after a slice may also be below `$8000` in banks
+   `00`-`3F`: that half mirrors the upper one and programs do run there.
+
    Otherwise G is cleared and nothing else happens.
-3. Clears SFR.IRQ and refills the ROM buffer from `ROMBR:R14`.
+3. Clears SFR.IRQ and refills the ROM buffer from `ROMBR:R14`, except when
+   it resumes a program cut by the previous slice and R14 has not changed:
+   the buffer keeps its byte even if the program changed ROMBR since.
 4. If G is set, executes up to `n` steps, stopping early at `STOP`.
 5. Writes the state back and returns the number of steps executed.
 
@@ -369,6 +374,8 @@ lets the differential test require an exact match.
 | 3 | `PLOT`, 256 colours, transparency | only tested when POR bit 4 (OBJ) is set, on the low nibble | tested on 8 bits, or on the low nibble when POR bit 3 is set |
 | 4 | `DIV2` | −1 **and −2** give 0 | only −1 gives 0 |
 | 5 | SNES halts the GSU | CBR kept | CBR = 0 |
+| 5c | slice ending at `$0000-$7FFF` of banks `00`–`3F` | the program is stopped | it goes on |
+| 5b | ROM buffer when a slice resumes a program | read again from `ROMBR:R14` | kept, unless the SNES wrote R14 |
 
 Differences that exist in both builds (the differential test works around
 them, see the comments in `tests/`):

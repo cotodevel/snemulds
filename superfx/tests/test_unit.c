@@ -207,6 +207,54 @@ static void t_start_address(void)
 }
 
 /* The same program gives the same result whatever the size of the slices. */
+/* ROMB after a write to R14: the buffer keeps the byte of the old bank, and
+   a slice boundary between ROMB and GETB must not read it again. */
+static void t_slices_rom_buffer(void)
+{
+    uint32_t len, guard;
+
+    for (len = 1; len <= 8; len++)
+    {
+        begin("ROM buffer kept between slices");
+        IBT(0, 1); ROMB();
+        IWT(14, 0x9234);
+        IBT(0, 2); ROMB();
+        NOP(); NOP();
+        TO(5); GETB();
+        STOP(); NOP();
+        setr(15, 0x8000);
+        io[GSU_IO_SFR] |= GSU_SFR_G;
+        for (guard = 0; guard < 1000 && (sfr() & GSU_SFR_G); guard++)
+            gsu_run(len);
+        EXPECT("byte of the bank selected when R14 was written", getr(5), rom_pattern(0x8000 + 0x1234));
+    }
+
+    for (len = 1; len <= 4; len++)
+    {
+        begin("slice ending in the mirror of the lower half");
+        IWT(8, 0x0200); JMP(8); NOP();
+        org(0, 0x8200);                 /* runs at $00:0200 */
+        IBT(5, 0x11); NOP(); NOP(); INC(5);
+        STOP(); NOP();
+        setr(15, 0x8000);
+        io[GSU_IO_SFR] |= GSU_SFR_G;
+        for (guard = 0; guard < 1000 && (sfr() & GSU_SFR_G); guard++)
+            gsu_run(len);
+        EXPECT("program completed", getr(5), 0x12);
+    }
+
+    begin("R14 written by the SNES between two slices");
+    NOP(); NOP(); NOP(); NOP();
+    TO(5); GETB();
+    STOP(); NOP();
+    setr(15, 0x8000);
+    io[GSU_IO_SFR] |= GSU_SFR_G;
+    gsu_run(2);
+    setr(14, 0x8456);
+    gsu_run(100);
+    EXPECT("new address used", getr(5), rom_pattern(0x0456));
+}
+
 static void t_slices(void)
 {
     static uint8_t io_ref[GSU_IO_SIZE], ram_ref[sizeof(ram)];
@@ -1422,6 +1470,7 @@ int main(void)
     t_session();
     t_start_address();
     t_slices();
+    t_slices_rom_buffer();
     t_moves();
     t_add_sub();
     t_logic();
