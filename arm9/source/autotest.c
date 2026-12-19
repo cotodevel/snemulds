@@ -30,7 +30,26 @@ GNU General Public License for more details.
  *   1200 shot title     print "AUTOTEST shot title frame 1200" on the
  *                       no$gba debug output (the host takes a screenshot)
  *   1300 save 2         write save state 2
+ *   1400 keys 0180      from frame 1400 the joypad is exactly 0180 (hex,
+ *                       SNES bits: here A+RIGHT) until the next "keys"
+ *                       line: replay of a recorded session
+ *   reboots 40 130      reset the game every 130 frames, 40 times, each time
+ *                       after a slightly longer wait: finds boots that hang
+ *                       depending on the timing (ticket T014). A boot with
+ *                       an empty VRAM gets three times longer. Prints
+ *                       "REBOOT <n> frame <f> vram <sum> ..." before each
+ *                       reset and
+ *                       "AUTOTEST end" after the last one
  *   1500 end            print "AUTOTEST end" (the host stops the run)
+ *
+ * Recording: during any scripted run, each change of the real joypad is
+ * printed as "INPUT <frame> <hex>" (tools/rec2script.py turns a log into a
+ * replay script), and every 60 frames "HASH <frame> <wram> <vram>" gives
+ * checksums of the SNES WRAM and VRAM, to find where a replay diverges.
+ * A replay without shots matches the recorded session exactly (from a
+ * save state, same build). A shot holds the 65816 for 3 DS seconds while
+ * the SPC (ARM7) only pauses on a FIFO command: the replay stays close but
+ * is not exact after the first shot.
  *
  * Frames are counted at each V-blank of the emulated SNES (update_joypads).
  * Events must be sorted by frame. Save states are read and written between
@@ -55,6 +74,7 @@ GNU General Public License for more details.
 #include "core.h"
 #include "snapshot.h"
 #include "autotest.h"
+#include "xmem.h"
 
 #define AUTOTEST_MAX_EVENTS 128
 
@@ -72,6 +92,32 @@ typedef struct
 
 static autotest_event events[AUTOTEST_MAX_EVENTS];
 static int    nb_events;
+/* "keys" lines of a replay are read from the script while the game runs,
+   not stored: a replay has thousands of them, and the heap and the static
+   data must not grow, the ROM of most games is loaded at a fixed address
+   ~500 KB after their end (ticket T002). */
+static FILE  *pad_file;
+static uint32 pad_frame, pad_keys;    /* next "keys" line */
+static int    pad_ok;
+
+static void pad_fetch(void)
+{
+	static char line[80];
+	unsigned long n, d;
+
+	pad_ok = 0;
+	while (pad_file && fgets(line, sizeof(line), pad_file))
+		if (sscanf(line, "%lu keys %lx", &n, &d) == 2)
+		{
+			pad_frame = n;
+			pad_keys = d & 0xFFF0;
+			pad_ok = 1;
+			return;
+		}
+	if (pad_file)
+		fclose(pad_file);
+	pad_file = NULL;
+}
 static int    next_event;
 static int    active;
 static char   rom_path[256];
@@ -80,6 +126,7 @@ static int    load_slot = -1;     /* state to load after the game boot */
 static int    save_slot = -1;     /* state to write at the next idle point */
 static uint32 frame;
 static uint32 held_keys, held_until;
+static int    reboots, reboot_frames, reboot_count;
 
 /*
  * Sprite flight recorder ("record" in the script). At each frame, a ring of
@@ -132,6 +179,8 @@ static const struct { const char *name; uint32 bit; } key_names[] =
 	{ "A", 0x0080 }, { "X", 0x0040 }, { "L", 0x0020 }, { "R", 0x0010 },
 };
 
+static uint32 rom_sum(void);
+
 static void autotest_print(const char *text)
 {
 	/* no$gba "String Out (with parameters, plus linefeed)"; melonDS prints
@@ -169,11 +218,14 @@ static uint32 parse_keys(char *s)
 	return bits;
 }
 
-static void add_event(uint32 f, int type)
+static int add_event(uint32 f, int type)
 {
+	if (nb_events >= AUTOTEST_MAX_EVENTS)
+		return 0;
 	memset(&events[nb_events], 0, sizeof(autotest_event));
 	events[nb_events].frame = f;
 	events[nb_events].type = type;
+	return 1;
 }
 
 int autotest_init(void)
@@ -185,6 +237,7 @@ int autotest_init(void)
 	nb_events = next_event = 0;
 	frame = held_keys = held_until = 0;
 	load_slot = save_slot = -1;
+	reboots = reboot_count = 0;
 	autotest_rec_on = 0;
 	rec_count = 0;
 	rom_path[0] = 0;
@@ -209,41 +262,54 @@ int autotest_init(void)
 			load_slot = (int)n;
 			continue;
 		}
+		if (sscanf(line, "reboots %lu %lu", &n, &d) == 2)
+		{
+			reboots = (int)n;
+			reboot_frames = (int)d;
+			continue;
+		}
 		if (!strcmp(line, "record"))
 		{
 			autotest_rec_on = 1;
 			continue;
 		}
-		if (nb_events >= AUTOTEST_MAX_EVENTS)
-			continue;
+		if (sscanf(line, "%lu keys %lx", &n, &d) == 2)
+			continue;   /* read during the run, see pad_fetch() */
 		if (sscanf(line, "%lu shot %23s", &n, b) == 2)
 		{
-			add_event(n, EV_SHOT);
+			if (!add_event(n, EV_SHOT))
+				continue;
 			strcpy(events[nb_events++].name, b);
 		}
 		else if (sscanf(line, "%lu save %lu", &n, &d) == 2)
 		{
-			add_event(n, EV_SAVE);
+			if (!add_event(n, EV_SAVE))
+				continue;
 			events[nb_events++].slot = (uint8)d;
 		}
 		else if (sscanf(line, "%lu %63s", &n, b) == 2 && !strcmp(b, "freeze"))
 		{
-			add_event(n, EV_FREEZE);
-			nb_events++;
+			if (add_event(n, EV_FREEZE))
+				nb_events++;
 		}
 		else if (sscanf(line, "%lu %63s", &n, b) == 2 && !strcmp(b, "end"))
 		{
-			add_event(n, EV_END);
-			nb_events++;
+			if (add_event(n, EV_END))
+				nb_events++;
 		}
 		else if (sscanf(line, "%lu %63s %lu", &n, b, &d) == 3)
 		{
-			add_event(n, EV_KEYS);
+			if (!add_event(n, EV_KEYS))
+				continue;
 			events[nb_events].duration = d;
 			events[nb_events++].keys = parse_keys(b);
 		}
 	}
 	fclose(f);
+	if (pad_file)
+		fclose(pad_file);
+	pad_file = fopen("0:/autotest.txt", "r");
+	pad_fetch();
 	active = 1;
 	autotest_print("AUTOTEST start");
 	return 1;
@@ -313,25 +379,39 @@ static void autotest_record(void)
 	}
 }
 
-/* melonDS's stdout is buffered: the shot line reaches the host late, and
-   the game ran on meanwhile. Push it out with padding, then hold the
-   emulation still for 3 DS seconds (the screens keep the last frame) so
-   the host screenshot shows the requested frame. */
-static void shot_hold(void)
+/* melonDS's stdout is buffered: push the last lines out with padding. */
+static void log_flush(void)
 {
 	static char pad[128];
-	volatile uint16 *vcount = (volatile uint16 *)0x04000006;
 	int i;
 
 	memset(pad, '.', 100);
 	pad[100] = 0;
 	for (i = 0; i < 48; i++)
 		autotest_print(pad);
+}
+
+/* The shot line reaches the host late, and the game ran on meanwhile:
+   flush the log, then hold the emulation still for 3 DS seconds (the
+   screens keep the last frame) so the host screenshot shows the requested
+   frame. The SPC (ARM7) is paused too: running alone for 3 seconds it
+   would get ahead of the 65816 and a replay would no longer match the
+   recorded session. */
+static void shot_hold(void)
+{
+	volatile uint16 *vcount = (volatile uint16 *)0x04000006;
+	int i;
+
+	log_flush();
+	if (CFG.Sound_output)
+		APU_pause();
 	for (i = 0; i < 180; i++)
 	{
 		while (*vcount != 192) ;
 		while (*vcount == 192) ;
 	}
+	if (CFG.Sound_output)
+		APU_pause();
 }
 
 void autotest_frame(void)
@@ -381,6 +461,7 @@ void autotest_frame(void)
 		{
 		case EV_END:
 			autotest_print("AUTOTEST end");
+			log_flush();
 			break;
 		case EV_SHOT:
 			snprintf(msg, sizeof(msg), "AUTOTEST shot %s frame %lu", e->name, (unsigned long)frame);
@@ -401,11 +482,70 @@ void autotest_frame(void)
 	}
 	if (held_keys && frame >= held_until)
 		held_keys = 0;
+	while (pad_ok && pad_frame <= frame)
+	{
+		held_keys = pad_keys;
+		held_until = 0xFFFFFFFF;
+		pad_fetch();
+	}
 }
 
 uint32 autotest_keys(void)
 {
 	return active ? held_keys : 0;
+}
+
+static uint32 sum_words(const uint32 *p, uint32 n)
+{
+	uint32 s = 0;
+
+	while (n--)
+		s = (s << 1 | s >> 31) ^ *p++;
+	return s;
+}
+
+/* Called with the joypad the game gets (real keys + scripted ones), after
+   autotest_frame(): logs input changes and checksums (see the top of the
+   file). A replay prints the same INPUT lines as the recorded session, so
+   the ARM9 does the same work in both and the SPC (ARM7, real time) stays
+   in step. */
+void autotest_input(uint32 pad)
+{
+	static uint32 last_pad;
+
+	if (!active || load_slot >= 0)
+		return;
+	pad &= 0xFFF0;
+	if (pad != last_pad)
+	{
+		autotest_log("INPUT %lu %04lX", (unsigned long)frame, (unsigned long)pad);
+		last_pad = pad;
+	}
+	if (frame == 1)
+	{
+		extern unsigned char *xmem_blocks;
+		extern unsigned int XMEM_BLOCKCOUNT;
+		extern unsigned short XMEM_BLOCKSIZE;
+		extern u32 __vma_stub_end__;
+		autotest_log("BOOT xmem blocks %08lX count %lu size %lu total %lu stub_end %08lX",
+		             (unsigned long)(uint32)xmem_blocks, (unsigned long)XMEM_BLOCKCOUNT,
+		             (unsigned long)XMEM_BLOCKSIZE, (unsigned long)XMEMTOTALSIZE,
+		             (unsigned long)(uint32)&__vma_stub_end__);
+	}
+	if (frame == 1 || frame == 60)
+	{
+		/* ticket T002: where the heap ends against the ROM */
+		void *probe = malloc(16);
+		autotest_log("BOOT frame %lu rom %08lX heap %08lX sum %08lX pc %02X:%04X xmem free %lu",
+		             (unsigned long)frame, (unsigned long)(uint32)SNESC.ROM,
+		             (unsigned long)(uint32)probe, (unsigned long)rom_sum(), CPU.PB, CPU.PC,
+		             (unsigned long)XMEM_FreeMem());
+		free(probe);
+	}
+	if (frame % 60 == 0)
+		autotest_log("HASH %lu %08lX %08lX", (unsigned long)frame,
+		             (unsigned long)sum_words((const uint32 *)SNESC.RAM, 0x20000 / 4),
+		             (unsigned long)sum_words((const uint32 *)SNESC.VRAM, 0x10000 / 4));
 }
 
 /* Snapshot file name, as the GUI builds it: the ROM name with ".sml",
@@ -473,6 +613,28 @@ void autotest_idle(void)
 		autotest_print(msg);
 		load_slot = -1;
 		frame = 0;
+	}
+	/* VRAM still empty: late or stuck? Three times longer to tell. */
+	if (reboots && frame >= (uint32)reboot_frames &&
+	    (frame >= 3 * (uint32)reboot_frames || sum_words((const uint32 *)SNESC.VRAM, 0x10000 / 4) != 0))
+	{
+		autotest_log("REBOOT %d frame %lu vram %08lX pc %04lX snes>spc %08lX spc>snes %08lX", reboot_count,
+		             (unsigned long)frame,
+		             (unsigned long)sum_words((const uint32 *)SNESC.VRAM, 0x10000 / 4),
+		             (unsigned long)(SNEMULDS_IPC->APU_PROGRAM_COUNTER & 0xFFFF),
+		             (unsigned long)*(uint32 *)SNEMULDS_IPC->PORT_SNES_TO_SPC,
+		             (unsigned long)*(uint32 *)SNEMULDS_IPC->PORT_SPC_TO_SNES);
+		frame = 0;
+		if (++reboot_count >= reboots)
+		{
+			reboots = 0;
+			autotest_print("AUTOTEST end");
+			log_flush();
+			return;
+		}
+		swiDelay(reboot_count * 211);	/* the ARM7 runs the SPC every ~60 us */
+		reset_SNES();	/* as the GUI does */
+		loadSRAM();
 	}
 	if (save_slot >= 0)
 	{

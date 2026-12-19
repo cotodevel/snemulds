@@ -2030,6 +2030,7 @@ void	update_joypads()
 #ifdef SNEMULDS_AUTOTEST
   autotest_frame();
   joypad |= autotest_keys();
+  autotest_input(joypad);
 #endif
   SNES.joypads[0] = joypad;
   SNES.joypads[0] |= 0x80000000;
