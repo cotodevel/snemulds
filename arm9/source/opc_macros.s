@@ -2332,6 +2332,17 @@ SBCD_m1:
     AddPC   0, \cycles
 .endm
 
+@ Conditional branches: a short loop backwards (4 to 8 bytes) may be a wait loop, see
+@ WaitLoopCheck (opcodes2.s). r1 = displacement, flags = result of the test.
+.macro CheckWaitLoop taken, nottaken
+    add\taken   r0, r1, #8
+    mov\nottaken   r0, #8
+    cmp     r0, #4
+    adrls   r2, 9f
+    bls     WaitLoopCheck
+9:
+.endm
+
 .macro OpBR bitToTest, set, pcinc, cycles
     ldrsb   r1, [SnesPC], #-1
     
@@ -2341,9 +2352,11 @@ SBCD_m1:
         movs    r0, SnesNZ, lsl #16
         .ifeq \set-1
             addeq     SnesPC, SnesPC, r1
+            CheckWaitLoop eq, ne
             CheckWaitAddress
         .else
             addne     SnesPC, SnesPC, r1
+            CheckWaitLoop ne, eq
             CheckWaitAddress
         .endif
     .endif
@@ -2351,9 +2364,11 @@ SBCD_m1:
         tsts    SnesNZ, #SnesFlagN
         .ifeq \set-1
             addne     SnesPC, SnesPC, r1
+            CheckWaitLoop ne, eq
             CheckWaitAddress
         .else
             addeq     SnesPC, SnesPC, r1
+            CheckWaitLoop eq, ne
             CheckWaitAddress
         .endif
     .endif
@@ -2361,9 +2376,11 @@ SBCD_m1:
         tsts    SnesCV, #SnesFlagC
         .ifeq \set-1
             addne     SnesPC, SnesPC, r1
+            CheckWaitLoop ne, eq
             CheckWaitAddress
         .else
             addeq     SnesPC, SnesPC, r1
+            CheckWaitLoop eq, ne
             CheckWaitAddress
         .endif
     .endif

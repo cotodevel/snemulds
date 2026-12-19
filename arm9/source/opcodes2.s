@@ -714,6 +714,61 @@ CPU_WaitAddress:		  .word	0
 .GLOBAL CPU_LoopAddress
 CPU_LoopAddress:		  .word	0
 
+@ Wait loops: the rest of the scan line is skipped when the loop only reads
+@ memory, as nothing changes before the next event (interrupts, HDMA and the
+@ GSU run between lines). Only these loops, where a pass has no side effect:
+@       LDA addr            / conditional branch to the LDA
+@       LDA addr / AND #n   / conditional branch to the LDA   (or CMP #n)
+@ with addr in the first 8 KB of a bank (work RAM), or $3030 (GSU status).
+@ Other registers are left alone: the APU ports and the H/V counters can change
+@ during a line.
+@ The length of the loop must match exactly, with the size of #n given by the M
+@ flag: another instruction in the loop, such as INX, must not be skipped.
+@ In: r0 = displacement + 8 (0 to 4), SnesPC = start of the loop, r2 = return
+@ address. Uses r0, r1.
+WaitLoopCheck:
+    ldrb    r1, [SnesPC]
+    cmp     r0, #3
+    beq     2f                      @ -5: LDA abs
+    bhi     1f                      @ -4: LDA dp
+    tsts    SnesMXDI, #SnesFlagM
+    addeq   r0, r0, #1              @ 16 bits: #n has one more byte
+    cmp     r0, #1                  @ 1: LDA abs / op #n, 2: LDA dp / op #n
+    ldreqb  r0, [SnesPC, #3]
+    beq     5f
+    cmp     r0, #2
+    movne   pc, r2
+    ldrb    r0, [SnesPC, #2]
+    cmp     r0, #0x29
+    cmpne   r0, #0xC9
+    movne   pc, r2
+1:
+    cmp     r1, #0xA5
+    movne   pc, r2
+    cmp     SnesD, #0x1F000000      @ D in the high half
+    movhs   pc, r2
+    b       4f
+5:
+    cmp     r0, #0x29
+    cmpne   r0, #0xC9
+    movne   pc, r2
+2:
+    cmp     r1, #0xAD
+    movne   pc, r2
+    ldrb    r1, [SnesPC, #2]
+    cmp     r1, #0x20
+    blo     4f
+    ldrb    r0, [SnesPC, #1]
+    cmp     r1, #0x30
+    cmpeq   r0, #0x30
+    movne   pc, r2
+4:
+    mov     SnesCYCLES, SnesCYCLES, lsl #(32-CYCLE_SHIFT)
+    mov     SnesCYCLES, SnesCYCLES, lsr #(32-CYCLE_SHIFT)
+    ldr     r0, CPU_NextCycles
+    sub     SnesCYCLES, SnesCYCLES, r0
+    mov     pc, r2
+
     .ltorg
 
 BRA_m0x0:   BRA_m0x1:   BRA_m1x0:   BRA_m1x1:   OpBRA   NA, 2, 2
