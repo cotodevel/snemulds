@@ -304,7 +304,18 @@ void DMA_transfert(uchar port)
   	  if (SNES.V_Count < GFX.ScreenHeight && 
   	  	  SNES.V_Count+(DMA_len / NB_CYCLES) >= GFX.ScreenHeight)
   	  	SNES.DelayedNMI = 1;
-	  SNES.V_Count += (DMA_len / NB_CYCLES);
+	  {
+	  	  /* A DMA that runs past the end of the frame must not jump over its
+	  	     last line: go() restarts the HDMA tables and draws the screen
+	  	     there, after the NMI. Star Fox sends 10 KB from line 207. */
+	  	  uint	last = (SNES.NTSC ? 261 : 311);
+	  	  uint	line = SNES.V_Count + (DMA_len / NB_CYCLES);
+
+	  	  last -= SNES.DelayedNMI ? 2 : 1;
+	  	  if (SNES.V_Count <= last && line > last)
+	  	  	line = last;
+	  	  SNES.V_Count = line;
+	  }
 	   
   }  
 

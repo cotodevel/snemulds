@@ -2360,8 +2360,10 @@ void	PPU_updateGFX(int line)
 	{
 	if (l->mode == -1)
 	{
-		// Blank line
-		DISPCNT |= DISPLAY_SCREEN_OFF;
+		/* Blank line: black on the SNES. DISPLAY_SCREEN_OFF is white on
+		   the DS: no layer and a black backdrop instead. */
+		DISPCNT = MODE_0_2D;
+		BG_PALETTE[0] = 0;
 		return;
 	}	
 	if (l->mode & 0x10)
@@ -2402,6 +2404,7 @@ void	PPU_updateGFX(int line)
 		BG3_CX = l->CX;
 		BG3_CY = l->CY;*/
 		
+		BG_PALETTE[0] = l->lBACK_color;
 		DISPCNT = l->lDISPLAY_CR;
 		REG_BG3CNT = BG_MOSAIC_ON | l->lBG3_CR;		
 		return;		

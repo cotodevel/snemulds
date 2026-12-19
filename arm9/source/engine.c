@@ -295,7 +295,9 @@ int go()
 	}
     if (SNES.V_Count < GFX.ScreenHeight) 
     {    
-      if (!(PPU_PORT[0x00]&0x80) && DMA_PORT[0x0C] && CFG.BG_Layer&0x80)
+      /* HDMA also runs while the screen is blanked: Star Fox turns the
+         screen on with a HDMA table for $2100 */
+      if (DMA_PORT[0x0C] && CFG.BG_Layer&0x80)
         HDMA_write();
       SNES.HDMA_line++;
 
