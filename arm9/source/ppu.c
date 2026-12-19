@@ -116,6 +116,8 @@ int			NeedFlush4b;
  */
 
 t_TileZone	TileZones[8];
+static int	ZoneEnd = 8;	/* zones from this one on are reserved (see Tilt) */
+static void	Tilt_reset(void);
 uint32		Mode7TileZone;
 
 // Each tile block of SNES RAM (64 / 8ko = 8) 
@@ -217,7 +219,7 @@ int	PPU_allocate_tilezone()
 	int	i;
 	int	less_used = 2;
 	
-	for (i = 2; i < 8; i++)
+	for (i = 2; i < ZoneEnd; i++)
 	{
 		if (TileZones[i].used < TileZones[less_used].used)
 		{
@@ -248,7 +250,7 @@ int	PPU_allocate_tilezone2()
 	int	i;
 	int	less_used = 2;
 	
-	for (i = 2; i < 7; i++)
+	for (i = 2; i < ZoneEnd-1; i++)
 	{
 		if (TileZones[i].used+TileZones[i+1].used < 
 			TileZones[less_used].used+TileZones[less_used+1].used)
@@ -2345,6 +2347,7 @@ void PPU_reset()
   memset(TileZones, 0, sizeof(TileZones));
   memset(SNESToDS_TileAddress, 0, sizeof(SNESToDS_TileAddress));
   Mode7TileZone = 0;
+  Tilt_reset();
   
   NeedUpdate2b = NeedUpdate4b = NeedFlush2b = NeedFlush4b = 0;
 
@@ -2480,6 +2483,14 @@ void	PPU_updateGFX(int line)
 		"ldr	r2, [%1, #4];"
 		"str 	r2, [%0, #4];"
 		: :	"r"(0x04000008), "r"(&l->lBG0_CR) : "r2");	
+
+	if ((l->lDISPLAY_CR & 7) == 3)	/* affine BG3, see Tilt */
+	{
+		*(vuint32*)0x04000030 = (uint16)l->A | (uint32)(uint16)l->B << 16;
+		*(vuint32*)0x04000034 = (uint16)l->C | (uint32)(uint16)l->D << 16;
+		*(vuint32*)0x04000038 = l->CX;
+		*(vuint32*)0x0400003C = l->CY;
+	}
 /*	BG0_CR = l->lBG0_CR;
 	BG1_CR = l->lBG1_CR;
 	BG2_CR = l->lBG2_CR;*/
@@ -2545,6 +2556,291 @@ void	PPU_line_handle_BG3()
   }
 }
 
+/*
+ * Mode 2, offset-per-tile: BG3 is not shown, its map is a table that gives a
+ * vertical scroll to each column of BG2. Star Fox tilts the landscape with it
+ * when the ship banks. The DS has no scroll per column, but its affine BGs do
+ * shears: when the table follows a straight line, BG2 is shown on DS BG3 as an
+ * extended affine BG (16-bit map, flips) with A = 1 and C = slope; B and D are
+ * useless as the origin is written on every line, as in mode 7.
+ *
+ * An affine BG needs 256 colour tiles: those of BG2 are converted again, with
+ * the palette number in the colour (one DS tile per tile and palette pair used
+ * in the map). The DS palette has the layout of the SNES one, so colour changes
+ * need nothing more. DS tile zones 6 and 7 are reserved for it in mode 2, and
+ * four free map blocks hold a 64x64 map.
+ *
+ * The screen can be split between mode 2 and another mode (Chrono Trigger, name
+ * screen), and the drawing can start at any line: what the V-blank part needs
+ * is taken when the table is read, and a frame is tilted from its first line
+ * or not at all. A table with a single value is only a scroll, BG2 stays a
+ * normal BG.
+ *
+ * Not handled, BG2 is then shown as before: a table that is not a straight
+ * line, offsets of BG1, horizontal offsets.
+ */
+#define TILT_ZONE	6
+#define TILT_TILES	1024
+#define TILT_MARK	0xFD	/* map_def: block of the tilted map */
+
+static struct
+{
+	int		seen;		/* not 0: mode 2 in this frame or the one before */
+	int		on;			/* the table tilts BG2 in this frame */
+	int		show;		/* same, and ready when the frame started */
+	int		flat;		/* the table has one value: only a scroll */
+	int		slope;		/* pixels per pixel, 8 bit fraction */
+	int		base;		/* vertical scroll at x = 0, 8 bit fraction */
+	int		ready;		/* tiles and map are in VRAM */
+	int		block;		/* first of the four map blocks */
+	int		sc, tiles;	/* map and tiles of BG2 when the table was read */
+	uint32	sum;		/* checksum of what was converted */
+	int		lo, hi;		/* tiles of the map */
+} Tilt;
+static int		TiltPending;	/* table not read yet in this frame */
+
+/* Entry of a 32x32 to 64x64 SNES map, sc = $2107-$210A */
+static inline uint16 *SNES_map_entry(int sc, int col, int row)
+{
+	int block = 0;
+
+	if ((sc & 1) && (col & 32)) block = 1;
+	if ((sc & 2) && (row & 32)) block += (sc & 1) ? 2 : 1;
+	return (uint16 *)(SNESC.VRAM + ((((sc & 0x7C) << 9) + (block << 11) +
+		((row & 31) << 6) + ((col & 31) << 1)) & 0xFFFF));
+}
+
+/* Reads the table, at the first visible line of a frame. */
+static void Tilt_read(void)
+{
+	int		v[32];
+	int		i, t, sum = 0, sumt = 0, flags = 0;
+	int		col = PPU_PORT[0x11] >> 3;
+	int		row = (PPU_PORT[0x12] >> 3) + 1;	/* first row: horizontal offsets */
+	int		scroll = PPU_PORT[0x10] & 0x3FF;
+	int		prev = scroll;
+
+	Tilt.on = Tilt.show = Tilt.flat = 0;
+	if ((PPU_PORT[0x05] & 0x27) != 2 || CFG.TilePriorityBG != -1)
+		return;
+
+	/* Column 0 of the screen has no entry. Columns 2 to 29 are enough: Star
+	   Fox hides the others. */
+	for (i = 2; i < 30; i++)
+	{
+		uint16	e = *SNES_map_entry(PPU_PORT[0x09], col + i - 1, row);
+		int		y = (e & 0x4000) ? (e & 0x3FF) : scroll;
+
+		flags |= e;
+		v[i] = prev = prev + (((y - prev + 512) & 1023) - 512);
+		t = 2*i - 31;
+		sum += v[i];
+		sumt += v[i]*t;
+	}
+	if (!(flags & 0x4000))
+		return;
+
+	/* Least squares: the sum of t*t is 7308, t goes by 2 every 8 pixels. */
+	Tilt.slope = (sumt*64 + (sumt < 0 ? -3654 : 3654))/7308;
+	Tilt.base = sum*256/28 - Tilt.slope*(255 - 2*(PPU_PORT[0x0F] & 7))/2;
+	for (i = 2; i < 30; i++)
+	{
+		t = v[i]*256 - sum*256/28 - Tilt.slope*4*(2*i - 31);
+		if (t > 3*256 || t < -3*256)
+			return;		/* not a straight line */
+	}
+	if (Tilt.slope == 0)
+	{
+		Tilt.flat = 1;
+		return;
+	}
+	Tilt.sc = PPU_PORT[0x08];
+	Tilt.tiles = GFX.tile_address[1];
+	Tilt.on = 1;
+	Tilt.show = Tilt.ready;
+}
+
+static uint32 Tilt_checksum(void)
+{
+	int		sc = Tilt.sc, i, n;
+	uint32	s = (sc << 16) + Tilt.tiles;
+	uint32	*p = (uint32 *)SNES_map_entry(sc, 0, 0);
+	static const uint8 blocks[4] = { 1, 2, 2, 4 };
+
+	n = blocks[sc & 3]*2048/4;
+	if ((uint8 *)(p + n) > SNESC.VRAM + 0x10000)
+		n = (uint32 *)(SNESC.VRAM + 0x10000) - p;
+	for (i = 0; i < n; i++)
+		s = ((s << 5) | (s >> 27)) + p[i];
+	for (i = Tilt.lo; i <= Tilt.hi; i++)
+	{
+		p = (uint32 *)(SNESC.VRAM + ((Tilt.tiles + i*32) & 0xFFFF));
+		for (n = 0; n < 8; n++)
+			s = ((s << 5) | (s >> 27)) + p[n];
+	}
+	return s;
+}
+
+static void Tilt_add_tile(int nb, int tilenb, int pal)
+{
+	uint8	*src = SNESC.VRAM + ((Tilt.tiles + tilenb*32) & 0xFFFF);
+	uint32	*dst = (uint32 *)(0x06000000 + 0x8000*TILT_ZONE + nb*64);
+	int		k, n;
+
+	for (k = 0; k < 8; k++, src += 2)
+	{
+		uint32	c = bittab[src[0x00]] | bittab[src[0x01]]<<1 |
+					bittab[src[0x10]]<<2 | bittab[src[0x11]]<<3;
+
+		for (n = 0; n < 2; n++, c >>= 16)
+		{
+			uint32	w = (c & 0xF) | (c & 0xF0)<<4 | (c & 0xF00)<<8 | (c & 0xF000)<<12;
+			uint32	t = w | (w >> 1);
+
+			t = (t | (t >> 2)) & 0x01010101;	/* 1 for each pixel that is not 0 */
+			*dst++ = w | t*(pal << 4);
+		}
+	}
+}
+
+/* Returns 0 when the map has too many different tiles. */
+static int Tilt_convert(void)
+{
+	static uint16	first[1024], next[TILT_TILES];	/* DS tiles of a SNES tile, + 1 */
+	static uint8	pals[TILT_TILES];
+	uint16	*map = (uint16 *)BG_MAP_RAM(Tilt.block);
+	int		i, j, nb = 0;
+
+	memset(first, 0, sizeof(first));
+	Tilt.lo = 1023; Tilt.hi = 0;
+	for (j = 0; j < 64; j++)
+	for (i = 0; i < 64; i++)
+	{
+		int	e = *SNES_map_entry(Tilt.sc, i, j);
+		int	tilenb = e & 0x3FF, pal = (e >> 10) & 7;
+		int	t = first[tilenb];
+
+		while (t && pals[t-1] != pal)
+			t = next[t-1];
+		if (!t)
+		{
+			if (nb == TILT_TILES)
+				return 0;
+			Tilt_add_tile(nb, tilenb, pal);
+			pals[nb] = pal;
+			next[nb] = first[tilenb];
+			t = first[tilenb] = ++nb;
+			if (tilenb < Tilt.lo) Tilt.lo = tilenb;
+			if (tilenb > Tilt.hi) Tilt.hi = tilenb;
+		}
+		*map++ = (t-1) | ((e >> 14) << 10);
+	}
+	return 1;
+}
+
+/* Can the tilted map take, or keep, these four blocks? Same rules as for the
+   back maps of BG3: a VRAM write clears the mark, not the DS map. */
+static int Tilt_blocks_ok(int block, int keep)
+{
+	int		k;
+
+	for (k = 0; k < 4; k++)
+	{
+		int v = GFX.map_def[block+k];
+
+		if (BG3_slot_is_map(block+k) || v == BG3_BACK_MARK ||
+			(keep && v != 0 && v != TILT_MARK))
+			return 0;
+	}
+	for (k = 0; k < 4; k++)
+		GFX.map_def[block+k] = TILT_MARK;
+	return 1;
+}
+
+static void Tilt_reset(void)
+{
+	int		k;
+
+	if (ZoneEnd != 8)
+		for (k = 0; k < 4; k++)
+			if (GFX.map_def[Tilt.block+k] == TILT_MARK)
+				GFX.map_def[Tilt.block+k] = 0;
+	memset(&Tilt, 0, sizeof(Tilt));
+	TiltPending = 0;
+	ZoneEnd = 8;
+}
+
+/* In the V-blank, before PPU_updateCache() as it can take zones back. */
+static void Tilt_update(void)
+{
+	uint32	sum;
+	int		i, z;
+
+	if (!Tilt.seen)
+	{
+		if (ZoneEnd != 8)
+			Tilt_reset();
+		return;
+	}
+	if (Tilt.ready && !Tilt_blocks_ok(Tilt.block, 1))
+	{
+		Tilt.ready = 0;
+		Tilt.sum = 0;
+	}
+	if (!Tilt.on)
+		return;
+
+	if (ZoneEnd == 8)
+	{
+		ZoneEnd = TILT_ZONE;
+		for (z = TILT_ZONE; z < 8; z++)
+		{
+			for (i = 0; i < 4*8; i++)
+				if (SNESToDS_TileAddress[i] == &TileZones[z])
+					SNESToDS_TileAddress[i] = NULL;
+			PPU_clear_tilezone(z);
+			memset(&TileZones[z], 0, sizeof(TileZones[z]));
+		}
+	}
+	else if (Tilt.sum && Tilt_checksum() == Tilt.sum)
+		return;
+
+	if (!Tilt.ready)
+	{
+		for (i = 28; i >= 8 && !Tilt_blocks_ok(i, 0); i--)
+			;
+		if (i < 8)
+			return;
+		Tilt.block = i;
+	}
+	Tilt.ready = Tilt_convert();
+	sum = Tilt_checksum();
+	Tilt.sum = sum ? sum : 1;
+}
+
+/* Line l of mode 2, ready for a normal BG2: moves it to the affine BG3. */
+static void Tilt_line(t_GFX_lineInfo *l, int y)
+{
+	Tilt.seen = 2;
+	if (Tilt.flat)
+		l->lBG1_Y0 = (Tilt.base >> 8) + GFX.YScroll;
+	if (!Tilt.show || !(l->lDISPLAY_CR & (2<<8)))
+		return;
+	l->lDISPLAY_CR = (l->lDISPLAY_CR & ~(7 | (2<<8))) | 3 | (8<<8);
+	l->lBG3_CR = (l->lBG1_CR & 3) | BG_MOSAIC_ON | (TILT_ZONE*2 << 2) |
+				(Tilt.block << 8) | BG_WRAP_ON | (2 << 14);	/* 512x512 */
+	l->A = 0x100;
+	l->B = 0;
+	l->C = Tilt.slope;
+	l->D = 0x100;
+	l->CX = (PPU_PORT[0x0F] & 0x1FF) << 8;
+	/* set in the H-blank of line y, so shown on line y+1 */
+	l->CY = (Tilt.base + ((y + 1 + GFX.YScroll) << 8)) & 0x1FFFF;
+	/* blending: DS BG3 instead of BG1, source and destination */
+	if (l->lBLEND & (2 | (2<<8)))
+		l->lBLEND = (l->lBLEND & ~(2 | (2<<8))) | ((l->lBLEND & (2 | (2<<8))) << 2);
+}
+
 void	PPU_line_render()
 {
 	int y;
@@ -2561,7 +2857,12 @@ void	PPU_line_render()
 		return;
 	l = &GFX.lineInfo[y];
 	if (y == 0)
+	{
 		scroll_range_frame();
+		TiltPending = 1;
+		if (Tilt.seen)
+			Tilt.seen--;
+	}
 
 	if (((PPU_PORT[0x00]&0x80)) || !(PPU_PORT[0x00]&0x0f)) // Line hidden
 	{
@@ -2571,6 +2872,11 @@ void	PPU_line_render()
 	GFX.was_not_blanked = 1;
 	Layers_line();
 	scroll_range_line();
+	if (TiltPending)
+	{
+		TiltPending = 0;
+		Tilt_read();
+	}
 	
 	// Sprite address change detection
 	// If sprite address change is outside DS's screen, put the event at line #0
@@ -2647,7 +2953,7 @@ void	PPU_line_render()
     switch (PPU_PORT[0x05]&7) {
       case 0 : PPU_RenderLineMode1(4, 2, 2, 2, 2, l); break;
       case 1 : PPU_RenderLineMode1(3, 4, 4, 2, 0, l); break;
-      case 2 : PPU_RenderLineMode1(2, 4, 4, 0, 0, l); break;
+      case 2 : PPU_RenderLineMode1(2, 4, 4, 0, 0, l); Tilt_line(l, y); break;
       case 3 : PPU_RenderLineMode3(   8, 4, l); break;
       case 4 : PPU_RenderLineMode3(   8, 2, l); break;
       case 5 : PPU_RenderLineMode1(2, 4, 2, 0, 0, l); break;
@@ -2809,6 +3115,7 @@ void draw_screen()
 		GFX.tiles_dirty = 0;
 	}
 
+    Tilt_update();
     PPU_updateCache();
 
     if (GFX.Sprites_table_dirty && !PPU_deferred_draw)
