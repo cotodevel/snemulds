@@ -2045,13 +2045,37 @@ void draw_sprites(/*unsigned char pf*/)
     case 3: { draw_plane_64_60(BG, BG_MODE); } break; \
   }
 
+/* BGs shown on at least one line of the frame, $212C | $212D. The drawing can
+   start at any line: a BG that the game shows on a part of the screen only
+   (Donkey Kong Country, player menu) was not converted when the drawing always
+   started outside of this part, and kept its old picture. */
+static uint8	LayersNow, LayersBefore;	/* this frame so far, last frame */
+
+static inline void Layers_line(void)
+{
+	static int	last;
+
+	if (SNES.V_Count < last)
+	{
+		LayersBefore = LayersNow;
+		LayersNow = 0;
+	}
+	last = SNES.V_Count;
+	LayersNow |= PPU_PORT[0x2C] | PPU_PORT[0x2D];
+}
+
+static inline uint32 Layers_shown(void)
+{
+	return LayersBefore | LayersNow | PPU_PORT[0x2C] | PPU_PORT[0x2D];
+}
+
 void renderMode1(NB_BG, MODE_1, MODE_2, MODE_3, MODE_4)
 {
    uint32 SB;
 
    BG3_maps_check();
 
-   SB = (PPU_PORT[0x2D]|PPU_PORT[0x2C])&CFG.BG_Layer&((1<<NB_BG)-1);
+   SB = Layers_shown()&CFG.BG_Layer&((1<<NB_BG)-1);
    
    if ((SB&0x08)) {
     DRAW_PLANE(3, MODE_4);
@@ -2069,7 +2093,7 @@ void renderMode1(NB_BG, MODE_1, MODE_2, MODE_3, MODE_4)
 
 void renderMode3(MODE_1, MODE_2)
 {
-  uint32 SB = (PPU_PORT[0x2D]|PPU_PORT[0x2C])&CFG.BG_Layer&((1<<2)-1);
+  uint32 SB = Layers_shown()&CFG.BG_Layer&((1<<2)-1);
 
   if ((SB&0x02)) {
     DRAW_PLANE(1, MODE_2);
@@ -2545,6 +2569,7 @@ void	PPU_line_render()
 		return;
 	}
 	GFX.was_not_blanked = 1;
+	Layers_line();
 	scroll_range_line();
 	
 	// Sprite address change detection
@@ -2653,6 +2678,7 @@ void	PPU_line_render_scaled()
 		return;
 	}
 	GFX.was_not_blanked = 1;
+	Layers_line();
 
 	// Sprite address change detection
 	// If sprite address change is outside DS's screen, put the event at line #0
