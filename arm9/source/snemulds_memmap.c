@@ -787,6 +787,12 @@ uint8 IO_getbyte(int addr, uint32 address){
 								((address&0xf0000)>>3))&SNESC.SRAMMask));
 	}
 	break;
+	case MAP_NONE:
+		/* INC, ASL, TSB... use the write map, where the ROM is MAP_NONE:
+		   they still have to read the ROM byte */
+		if ((u32)MAP[(address>>13)&0x7FF] != (u32)MAP_NONE)
+			return mem_getbyte(address&0xFFFF, address>>16);
+		return 0;
 	default:
 		return 0;
 	}
@@ -889,6 +895,10 @@ uint16 IO_getword(int addr, uint32 address)
 		result |= SNESC.SRAM[(address+1)&SNESC.SRAMMask]<<8;
 		return result;
 	}break;
+	case MAP_NONE:
+		if ((u32)MAP[(address>>13)&0x7FF] != (u32)MAP_NONE)	/* see IO_getbyte() */
+			return mem_getword(address&0xFFFF, address>>16);
+		return 0;
 	default:
 		return 0;
 	}

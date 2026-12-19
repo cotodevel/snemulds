@@ -28,6 +28,7 @@ extern int         autotest_init(void);   /* reads 0:/autotest.txt         */
 extern const char *autotest_rom(void);    /* ROM to load, or NULL          */
 extern void        autotest_frame(void);  /* once per SNES frame (V-blank) */
 extern uint32      autotest_keys(void);   /* SNES joypad bits to add       */
+extern void        autotest_input(uint32 pad); /* real joypad: recording */
 extern void        autotest_idle(void);   /* between two frames: states    */
 extern void        autotest_log(const char *fmt, ...); /* debug trace */
 

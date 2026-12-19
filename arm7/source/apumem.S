@@ -19,6 +19,7 @@
 .EXTERN		ApuWriteControlByte
 .EXTERN     ApuWriteUpperByte
 .EXTERN		PocketSPCVersion
+.EXTERN		apuPortGuard
 .GLOBAL		MemWriteDoNothing
 MemWriteDoNothing:
     bx lr
@@ -65,18 +66,35 @@ MemWriteUpperByte:
 	
 .GLOBAL     MemWriteApuPort
 MemWriteApuPort:
-	stmfd sp!, {r0-r2}
-    ldr r1,=ADDRPORT_SPC_TO_SNES
-	ldr r1,[r1]
-    sub r2, r12, #0xF4
-    strb r0, [r1, r2]
+	stmfd sp!, {r0-r3}
+	@ The SNES sees the value now and can answer at once: run the next
+	@ PORT_GUARD_CYCLES without sleeping (end of the slice) nor interrupts.
+	@ ApuRun turns them on again and goes on with the slice.
+	mov r1, #0x04000000
+	mov r2, #0
+	str r2, [r1, #0x208]		@ REG_IME
+	ldr r1, =ADDRPORT_SPC_TO_SNES
+	ldr r1, [r1]
+	sub r2, r12, #0xF4
+	strb r0, [r1, r2]
+	ldr r1, =apuPortGuard
+	mov r0, #1
+	str r0, [r1]
+	@ apuPortGuard.cycles keeps what has to be added to the cycle counter
+	@ to get back to the time slice.
+	mov r3, APU_CYCLES, asr #CYCLE_SHIFT
+	add r3, r3, #(PORT_GUARD_CYCLES * ONE_APU_CYCLE)
+	sub APU_CYCLES, APU_CYCLES, r3, lsl #CYCLE_SHIFT
+	ldr r0, [r1, #4]
+	add r0, r0, r3
+	str r0, [r1, #4]
 	
 	@ldr	r0, =0x27E0000				@APU_PROGRAM_COUNTER
     ldr r0,=ADDR_APU_PROGRAM_COUNTER
 	ldr r0,[r0]
 	str	APU_PC, [r0]  
 	
-	ldmfd sp!, {r0-r2}
+	ldmfd sp!, {r0-r3}
     bx lr
 
 .EXTERN		ApuReadCounter	@PocketSPCv0.9

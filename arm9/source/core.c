@@ -916,6 +916,7 @@ void	W2105(uint32 addr, uint32 value)
 	PPU_add_tile_address(0); 
 	PPU_add_tile_address(1);
 	PPU_add_tile_address(2);
+	PPU_add_tile_address(3);
 }
 
 //SNES Mosaic register
@@ -2041,6 +2042,7 @@ void	update_joypads()
 #ifdef SNEMULDS_AUTOTEST
   autotest_frame();
   joypad |= autotest_keys();
+  autotest_input(joypad);
 #endif
   SNES.joypads[0] = joypad;
   SNES.joypads[0] |= 0x80000000;

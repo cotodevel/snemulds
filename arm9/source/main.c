@@ -767,6 +767,19 @@ int main(int argc, char ** argv){
 	swiDelay(1000);
 	setupDisabledExceptionHandler(); //on 0x00000000 (NULL) reference, skip the abort handler 
 	
+	/* That command is not waited for, and the TGDS FIFO handler always reads two
+	   words: if it is still in its loop when only the first word of the next
+	   command is there, both halves are dropped and the ARM9 waits forever
+	   (white screen at boot, ticket T023). Let the ARM7 finish first. */
+	{
+		uint32 * fifomsg = (uint32 *)&((struct sIPCSharedTGDS *)TGDSIPCStartAddress)->fifoMesaggingQueueSharedRegion[0];
+		int tries = 100000;
+		while ((getValueSafe(&fifomsg[7]) != 0) && (--tries > 0)){
+			swiDelay(1);
+		}
+		swiDelay(1000);
+	}
+	
 	if(__dsimode == true){
 		TWLSetTouchscreenTWLMode();
 	}

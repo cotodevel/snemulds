@@ -44,6 +44,27 @@ uint8 apuSleeping ALIGNED;
 
 uint32 APU_STATE[16];
 
+volatile struct ApuPortGuard apuPortGuard ALIGNED;
+
+// Runs the SPC for a time slice. Between two slices the ARM7 sleeps, and an
+// interrupt can stop it for long, while the 65816 goes on. A sound driver
+// counts on its next few instructions being done before the SNES reacts to a
+// port write, e.g. Super Bomberman 5 (todo/T014):
+//   MOV $F4,$F4     acknowledge
+//   MOV A,$F5       "more data?", before the SNES reuses $2141 for the data
+// So PORT_GUARD_CYCLES SPC cycles run right after a port write, with the
+// interrupts off, even if the slice has to be longer (the next one is shorter).
+void ApuRun(uint32 cycles) {
+	ApuExecute(cycles);
+	while (apuPortGuard.active != 0) {
+		apuPortGuard.active = 0;
+		APU_STATE[6] += apuPortGuard.cycles << 3;	// CYCLE_SHIFT
+		apuPortGuard.cycles = 0;
+		REG_IME = 1;
+		ApuExecute(0);	// the rest of the slice, if any
+	}
+}
+
 #if (defined(__GNUC__) && !defined(__clang__))
 __attribute__((optimize("O0")))
 #endif
@@ -100,15 +121,12 @@ extern uint32 MemReadDspData;
 extern uint32 MemZeroPageReadTable;
 extern uint32 MemZeroPageWriteTable;
 
-#if (defined(__GNUC__) && !defined(__clang__))
-__attribute__((optimize("O0")))
-#endif
-#if (!defined(__GNUC__) && defined(__clang__))
-__attribute__ ((optnone))
-#endif
+// Not O0: the ARM7 IWRAM is nearly full and the stack starts right after the
+// program (check __fini_end__ against sp_USR in the map).
 void ApuReset(u32 inApuCacheSamples, bool inApuCacheSamplesTWLMode, u32 * inSavedROMForAPUCache) {
     int i = 0;
 	apuSleeping = 0;
+	memset((void*)&apuPortGuard, 0, sizeof(apuPortGuard));
 	
 	if(inApuCacheSamples == 1){ //APU Cache Samples enabled?
 		brrHash = (u32*)inSavedROMForAPUCache;
@@ -127,6 +145,10 @@ void ApuReset(u32 inApuCacheSamples, bool inApuCacheSamplesTWLMode, u32 * inSave
     }
 	
 	memset(APU_MEM + 0xF0, 0, 0x10);
+	// Bit 7: the IPL ROM is mapped at $FFC0-$FFFF, writes go to the RAM under it.
+	// Without it an upload that goes up to $FFFF overwrites the IPL loop that
+	// receives it (Super Metroid, todo/T024). See ApuPrepareStateAfterReload.
+	APU_MEM[APU_CONTROL_REG] = 0x80;
 	
     ApuSetShowRom();
 	

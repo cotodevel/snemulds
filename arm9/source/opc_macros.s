@@ -144,19 +144,18 @@ GNU General Public License for more details.
 .endm
 
 .macro TranslateAddress reload=1
-    @ldr     r2, =MemoryMap          @ 1 cycles
     .ifeq   \reload-1
         ldr     SnesMemMap, =MemoryMap
     .endif
-     .ifeq   iWrite-1
-        ldr     SnesMemMap, =MemoryWriteMap
-    .endif   
     mov     r1, r0, lsr #13         @ 1 cycles
-    ldr     r2, [SnesMemMap, r1, lsl #2]    @ 6 cycles
-    add     r0, r0, r2              @ 1 cycles
     .ifeq   iWrite-1
-        ldr     SnesMemMap, =MemoryMap
-    .endif    
+        @ the write map follows the read map: ROM is MAP_NONE there
+        add     r2, SnesMemMap, #(MemoryWriteMap-MemoryMap)
+        ldr     r2, [r2, r1, lsl #2]
+    .else
+        ldr     r2, [SnesMemMap, r1, lsl #2]    @ 6 cycles
+    .endif
+    add     r0, r0, r2              @ 1 cycles
 .endm
 
 /*
@@ -776,11 +775,20 @@ GNU General Public License for more details.
 @=========================================================================
 @ Used by the opcodes to specify addressing mode and translate the 
 @ SNES addresss to a GBA address.
+@   write: 1 for the opcodes that write to the address. They must use the
+@          write map, else a program can change its own ROM.
 @=========================================================================
-.macro  Translate addrMode, pcinc=0, cycles=0, startExecute=1
+.macro  Translate addrMode, pcinc=0, cycles=0, startExecute=1, write=0
     .ifnc \addrMode, None
     .ifnc \addrMode, NonePC
         \addrMode
+
+        @ after the addressing mode: the indirect ones read a pointer first
+        .ifeq \write-1
+            SetWrite
+        .else
+            SetRead
+        .endif
 
 @		TranslateAddress    0            
   
