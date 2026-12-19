@@ -153,12 +153,12 @@ uint16		ToUpdate4b[100];
 
 int	PPU_get_bgmode(int mode, int bg)
 {
+  if (mode == 0)	/* four BGs with 4 colors */
+  	return 2;
   if (bg == 0)
   {
   	if (mode == 1 || mode == 2 || mode == 5 || mode == 6)
   		return 4;
-  	else if (mode == 0)
-  		return 2;
   	else
   		return 8;
   }
@@ -630,13 +630,15 @@ void	PPU_updateCache()
 	{
 		int addr = ToUpdate2b[i]*16;
 		GFX.tiles2b_def[ToUpdate2b[i]] = 0;
-		tilezone1 = SNESToDS_TileAddress[((addr>>13)<<2)+1];
-		if (tilezone1 && tilezone1->depth == 2 && ((addr-tilezone1->base)&0xFFFF)/16 < 1024)
-			add_tile_2(tilezone1->base, tilezone1->DSVRAMAddress, ((addr-tilezone1->base)&0xFFFF)/16);
-		tilezone2 = SNESToDS_TileAddress[((addr>>13)<<2)+2];
-		if (tilezone1 != tilezone2 && 
-		    tilezone2 && tilezone2->depth == 2 && ((addr-tilezone2->base)&0xFFFF)/16 < 1024)
-			add_tile_2(tilezone2->base, tilezone2->DSVRAMAddress, ((addr-tilezone2->base)&0xFFFF)/16);
+		int bg;
+		/* every BG: in mode 0 all four have 4 colors */
+		for (bg = 0, tilezone1 = NULL; bg < 4; bg++, tilezone1 = tilezone2)
+		{
+			tilezone2 = SNESToDS_TileAddress[((addr>>13)<<2)+bg];
+			if (tilezone1 != tilezone2 && 
+			    tilezone2 && tilezone2->depth == 2 && ((addr-tilezone2->base)&0xFFFF)/16 < 1024)
+				add_tile_2(tilezone2->base, tilezone2->DSVRAMAddress, ((addr-tilezone2->base)&0xFFFF)/16);
+		}
 	}
 	
 	NeedUpdate4b = 0;
@@ -646,6 +648,7 @@ void	PPU_updateCache()
 	PPU_add_tile_address(0);
 	PPU_add_tile_address(1);
 	PPU_add_tile_address(2);
+	PPU_add_tile_address(3);
 }
 
 
@@ -868,6 +871,17 @@ static int tile16_window(int bg)
 	return moved;
 }
 
+/* DS address of the tiles of a BG, NULL when it has no tile zone. The zone is
+   missing when the BG was off (CFG.BG_Layer) at the last change of its base. */
+static uint16 *PPU_plane_tiles(int bg)
+{
+  int	z = (GFX.tile_address[bg]>>11)+bg;
+
+  if (SNESToDS_TileAddress[z] == NULL)
+  	PPU_add_tile_address(bg);
+  return SNESToDS_TileAddress[z] ? SNESToDS_TileAddress[z]->DSVRAMAddress : NULL;
+}
+
 //__attribute__((section(".itcm")))
 static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
 {
@@ -911,7 +925,9 @@ static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int
   		break;
   }
 
-  uint16 *vram_addr = SNESToDS_TileAddress[(GFX.tile_address[bg]>>11)+bg]->DSVRAMAddress;
+  uint16 *vram_addr = PPU_plane_tiles(bg);
+  if (vram_addr == NULL)
+  	return;
   uint8 zone_bit = ZONE_BIT(vram_addr);
 
   if (tile_size == 3)
@@ -1498,7 +1514,9 @@ void	draw_plane_withpriority(int bg, int bg_mode, int nb_tilex, int nb_tiley, in
   		break;
   }
 
-  uint16 *vram_addr = SNESToDS_TileAddress[(GFX.tile_address[bg]>>11)+bg]->DSVRAMAddress;
+  uint16 *vram_addr = PPU_plane_tiles(bg);
+  if (vram_addr == NULL)
+  	return;
   uint8 zone_bit = ZONE_BIT(vram_addr);
   		
   if (tile_size != 3)
@@ -2061,7 +2079,7 @@ void renderMode3(MODE_1, MODE_2)
   }
 }
 
-// FIXME: mode 0 doesn't work anymore
+// FIXME: in mode 0 each BG should have its own palettes (todo/T025)
 void PPU_RenderLineMode1(uint32 NB_BG, uint32 MODE_1, uint32 MODE_2, uint32 MODE_3, uint32 MODE_4, 
 						 t_GFX_lineInfo *l)
 {

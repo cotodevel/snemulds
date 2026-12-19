@@ -905,6 +905,7 @@ void	W2105(uint32 addr, uint32 value)
 	PPU_add_tile_address(0); 
 	PPU_add_tile_address(1);
 	PPU_add_tile_address(2);
+	PPU_add_tile_address(3);
 }
 
 //SNES Mosaic register
