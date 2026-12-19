@@ -32,4 +32,6 @@
 
 @ SPC cycles that run uninterrupted after a write to $F4-$F7
 @ (see ApuRun in apu.c)
-#define PORT_GUARD_CYCLES 12
+@ The end of the port write itself (5 cycles) counts. Longest known: the Konami driver
+@ clears its ports with $F1, 13 cycles after the last acknowledge of an upload.
+#define PORT_GUARD_CYCLES 20
