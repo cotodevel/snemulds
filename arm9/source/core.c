@@ -633,7 +633,6 @@ uint32	R2121(uint32 addr)
       return (PPU_PORT[0x21]>>1);
 }      
 /* 2134 - 2136 */
-__attribute__((section(".itcm")))
 uint32	R213X(uint32 addr) 
 {
       if (SNES.PPU_NeedMultiply) {
@@ -683,7 +682,6 @@ uint32	R2138(uint32 addr)
       }
       return PPU_PORT[0x38];
 }
-__attribute__((section(".itcm")))
 uint32	R2139(uint32 addr) 
 {
          if (PPU_PORT[0x15]&0x80) {
@@ -708,7 +706,6 @@ uint32	R2139(uint32 addr)
            return result;         
          }
 }
-__attribute__((section(".itcm")))
 uint32	R213A(uint32 addr) 
 {
          if ((PPU_PORT[0x15]&0x80) == 0) {
@@ -734,7 +731,6 @@ uint32	R213A(uint32 addr)
            return result;
          }
 }
-__attribute__((section(".itcm")))         
 uint32	R213B(uint32 addr) 
 {
          if (PPU_PORT[0x21] == 0x200) PPU_PORT[0x21]=0;

@@ -66,6 +66,12 @@ GNU General Public License for more details.
 #ifndef GSU_DATA
 #define GSU_DATA
 #endif
+/* Functions kept out of gsu_run(), hence out of the fast memory. */
+#ifdef __GNUC__
+#define GSU_SEPARATE __attribute__((noinline))
+#else
+#define GSU_SEPARATE
+#endif
 
 #define MODE_ALT1   0x01
 #define MODE_ALT2   0x02
@@ -275,8 +281,23 @@ static uint32_t pixel_offset(uint32_t x, uint32_t y, uint32_t layout, uint32_t t
 /* Interpreter                                                         */
 /* ------------------------------------------------------------------ */
 
-/* Code and ROM data, 'a' being a 16 bit address. */
-#define FETCH(a)        (prg[(a) >> 15][(a) & 0x7FFF])
+/*
+ * Code is read through 'code', a pointer to the current 32 KiB window such
+ * that code[pc] is the next byte. CODE_WINDOW() follows a jump or a crossing
+ * into the other window of the bank.
+ */
+#define CODE_WINDOW() \
+    do { code = prg[pc >> 15] - (pc & 0x8000); } while (0)
+#define FETCH() \
+    do { \
+        pipe = code[pc]; \
+        pc++; \
+        if ((pc & 0x7FFF) == 0) { pc &= 0xFFFF; CODE_WINDOW(); } \
+    } while (0)
+#define JUMP(a) \
+    do { pc = (a); CODE_WINDOW(); } while (0)
+
+/* ROM data, 'a' being a 16 bit address. */
 #define ROM_BYTE(a)     (romb[(a) >> 15][(a) & 0x7FFF])
 
 /* Data RAM in the bank selected by RAMBR, 'a' being a 16 bit address. */
@@ -287,17 +308,16 @@ static uint32_t pixel_offset(uint32_t x, uint32_t y, uint32_t layout, uint32_t t
 
 /* Next byte of the instruction stream (immediate operands). */
 #define OPERAND(dst) \
-    do { (dst) = pipe; pipe = FETCH(pc); pc = (pc + 1) & 0xFFFF; } while (0)
+    do { (dst) = pipe; FETCH(); } while (0)
 
-/* Register write: R14 refills the ROM buffer, R15 is a jump. */
+/* Register write, of a 16 bit value: R14 refills the ROM buffer, R15 is a
+   jump. This ends the instruction: nothing after it is executed. */
 #define SET_REG(idx, val) \
     do { \
-        uint32_t i_ = (idx), v_ = (val) & 0xFFFF; \
-        r[i_] = (uint16_t)v_; \
-        if (i_ >= 14) { \
-            if (i_ == 14) rombuf = ROM_BYTE(v_); \
-            else pc = v_; \
-        } \
+        i = (idx); \
+        r[i] = (val); \
+        if (i >= 14) goto r14_r15_written; \
+        goto end_of_instruction; \
     } while (0)
 
 #define CASE_16(b) \
@@ -326,6 +346,139 @@ static uint32_t pixel_offset(uint32_t x, uint32_t y, uint32_t layout, uint32_t t
 #define FLAG_Z  ((zs & 0xFFFF) == 0)
 #define FLAG_S  ((zs & 0x18000) != 0)
 
+/*
+ * Loops run as a block. Both functions are called when a LOOP was just taken
+ * and its delay slot waits in the pipe; 'loop' points to the start of the
+ * loop, in the program. They run whole passes, up to the same point of a later
+ * pass, and return how many: never the last one (the LOOP that is not taken),
+ * nor more than 'left' instructions. The result is the one of the instructions
+ * executed one by one.
+ */
+
+/* Are the n bytes of the loop in one window, and not in the RAM that the loop
+   itself may write to? */
+static int loop_is_fixed(const uint8_t *loop, uint32_t pc, uint32_t n)
+{
+    return (pc & 0x7FFF) + n <= 0x8000
+        && !(loop >= gsu.ram && loop <= gsu.ram + gsu.ram_mask);
+}
+
+/*
+ * R13 points to a LOOP followed by PLOT: a horizontal line of one colour. One
+ * pass is PLOT, LOOP. 'screen' holds the number of bitplanes, the height mode
+ * and the tile size, see pixel_offset().
+ */
+static GSU_SEPARATE uint32_t plot_span(uint32_t *r, uint32_t left, const uint8_t *loop,
+                                       uint32_t colr, uint32_t por, uint32_t scbase,
+                                       uint32_t screen)
+{
+    const uint32_t nplanes = screen >> 8, tile_shift = screen & 15;
+    const uint32_t layout = (por & POR_OBJ) ? 3 : (screen >> 4) & 15;
+    const uint32_t y = r[2] & 0xFF;
+    uint32_t drawn = 0xFF;          /* pixels of a byte that are not transparent */
+    uint32_t c0 = colr, c1 = colr;  /* colours of the even and the odd columns   */
+    uint32_t x, n, total, p;
+    uint8_t  fill[8];
+
+    if (!loop_is_fixed(loop, r[13], 2) || loop[1] != 0x4C)
+        return 0;
+    total = r[12] - 1;
+    if (total > left / 2)
+        total = left / 2;
+
+    if (nplanes != 8)
+    {
+        if (por & POR_DITHER)
+        {
+            if (y & 1) c0 >>= 4;
+            else       c1 >>= 4;
+        }
+        if (!(por & POR_TRANSPARENT))
+            drawn = ((c0 & 0x0F) ? 0xAA : 0) | ((c1 & 0x0F) ? 0x55 : 0);
+    }
+    else if (!(por & POR_TRANSPARENT)
+             && !(colr & ((por & POR_FREEZE_HIGH) ? 0x0F : 0xFF)))
+    {
+        drawn = 0;
+    }
+
+    if (drawn != 0)
+    {
+        for (p = 0; p < nplanes; p++)
+            fill[p] = (uint8_t)((((c0 >> p) & 1) ? 0xAA : 0) | (((c1 >> p) & 1) ? 0x55 : 0));
+
+        x = r[1] & 0xFF;
+        for (n = total; n != 0; )
+        {
+            const uint32_t a = scbase + pixel_offset(x, y, layout, tile_shift);
+            uint32_t mask = 0xFFu >> (x & 7);
+            uint32_t count = 8 - (x & 7);
+
+            if (count > n)
+            {
+                mask &= 0xFF00u >> ((x & 7) + n);
+                count = n;
+            }
+            mask &= drawn;
+            for (p = 0; p < nplanes; p++)
+            {
+                uint8_t *b = &gsu.ram[(a + ((p >> 1) << 4) + (p & 1)) & gsu.ram_mask];
+
+                *b = (uint8_t)((*b & ~mask) | (fill[p] & mask));
+            }
+            x = (x + count) & 0xFF;
+            n -= count;
+        }
+    }
+    r[1] = (r[1] + total) & 0xFFFF;
+    r[12] -= total;
+    return total;
+}
+
+/*
+ * R13 points to STW (R1), INC R1, LOOP, INC R1: memory filled with R0. One
+ * pass is INC R1 (delay slot), STW, INC R1, LOOP. Only for even addresses, up
+ * to the end of the bank.
+ */
+static GSU_SEPARATE uint32_t fill_words(uint32_t *r, uint32_t left, const uint8_t *loop,
+                                        uint32_t rambase)
+{
+    uint32_t total, n;
+    uint8_t *p;
+
+    if (!loop_is_fixed(loop, r[13], 4) || loop[1] != 0xD1 || loop[2] != 0x3C || loop[3] != 0xD1)
+        return 0;
+    if (!(r[1] & 1) || r[1] == 0xFFFF)
+        return 0;
+
+    total = r[12] - 1;
+    if (total > left / 4)
+        total = left / 4;
+    n = (0xFFFF - r[1]) / 2;                    /* words left in the bank */
+    if (total > n)
+        total = n;
+    p = &gsu.ram[(rambase | (r[1] + 1)) & gsu.ram_mask];
+    n = (uint32_t)(gsu.ram + gsu.ram_mask + 1 - p) / 2;  /* and in the RAM */
+    if (total > n)
+        total = n;
+
+    if ((r[0] & 0xFF) == (r[0] >> 8))
+    {
+        memset(p, (int)(r[0] & 0xFF), total * 2);
+    }
+    else
+    {
+        for (n = 0; n < total; n++)
+        {
+            p[2 * n] = (uint8_t)r[0];
+            p[2 * n + 1] = (uint8_t)(r[0] >> 8);
+        }
+    }
+    r[1] += 2 * total;
+    r[12] -= total;
+    return total;
+}
+
 GSU_CODE
 uint32_t gsu_run(uint32_t max_steps)
 {
@@ -335,7 +488,11 @@ uint32_t gsu_run(uint32_t max_steps)
     const uint8_t *const *prg;      /* program bank windows  */
     const uint8_t *const *romb;     /* ROM data bank windows */
 
-    uint16_t r[16];
+    const uint8_t *code;            /* see CODE_WINDOW()     */
+
+    /* The registers are 32 bit words for the sake of ARM, where halfword
+       loads are slower. They always hold 16 bit values. */
+    uint32_t r[16];
     uint32_t sfr, pc, pipe, mode, zs, cy, ov;
     uint32_t sreg, dreg, colr, por, rombuf, lastram, cache_on;
     uint32_t pbr, rombr, rambase, cbr;
@@ -347,7 +504,7 @@ uint32_t gsu_run(uint32_t max_steps)
 
     /* ---- read the register image ---- */
     for (i = 0; i < 16; i++)
-        r[i] = (uint16_t)RD16(io + GSU_IO_R(i));
+        r[i] = RD16(io + GSU_IO_R(i));
     pc = r[15];
     sfr = RD16(io + GSU_IO_SFR);
     pbr = io[GSU_IO_PBR];
@@ -383,6 +540,7 @@ uint32_t gsu_run(uint32_t max_steps)
         cache_on = gsu.cache_on;
 
         prg = &gsu.blk[(pbr & 0x7F) * 2];
+        CODE_WINDOW();
         romb = &gsu.blk[(rombr & 0x7F) * 2];
 
         left = max_steps;
@@ -411,9 +569,8 @@ uint32_t gsu_run(uint32_t max_steps)
         const uint32_t n = op & 15;
         uint32_t s, o, v;
 
-        r[15] = (uint16_t)pc;
-        pipe = FETCH(pc);
-        pc = (pc + 1) & 0xFFFF;
+        r[15] = pc;
+        FETCH();
         COVER(mode & 3, op);
 
         switch (op)
@@ -459,15 +616,35 @@ uint32_t gsu_run(uint32_t max_steps)
             }
             OPERAND(disp);
             if (taken)
-                pc = (pc - 1 + SEXT8(disp)) & 0xFFFF;
+                JUMP((pc - 1 + SEXT8(disp)) & 0xFFFF);
             continue;   /* a branch keeps the prefix state */
         }
 
         case 0x3C:  /* LOOP */
-            r[12]--;
+            r[12] = (r[12] - 1) & 0xFFFF;
             zs = r[12];
             if (r[12] != 0)
-                pc = r[13];
+            {
+                JUMP(r[13]);
+                /* two very common loops are run as a block */
+                if (pipe == 0x4C && code[pc] == 0x3C)
+                {
+                    left -= 2 * plot_span(r, left - 1, code + pc, colr, por, scbase,
+                                          (nplanes << 8) | (height_mode << 4) | tile_shift);
+                    zs = r[12];
+                }
+                else if (pipe == 0xD1 && code[pc] == 0x31)
+                {
+                    uint32_t k = fill_words(r, left - 1, code + pc, rambase);
+
+                    if (k != 0)
+                    {
+                        left -= k * 4;
+                        lastram = r[1] - 1;
+                        zs = r[12];
+                    }
+                }
+            }
             break;
 
         case 0x98: case 0x99: case 0x9A: case 0x9B: case 0x9C: case 0x9D:
@@ -476,18 +653,18 @@ uint32_t gsu_run(uint32_t max_steps)
                 /* LJMP: bank from Rn, address from the source register */
                 pbr = r[n] & 0x7F;
                 prg = &gsu.blk[pbr * 2];
-                pc = r[sreg];
+                JUMP(r[sreg]);
                 cbr = pc & 0xFFF0;
                 cache_on = 1;
             }
             else
             {
-                pc = r[n];  /* JMP */
+                JUMP(r[n]); /* JMP */
             }
             break;
 
         case 0x91: case 0x92: case 0x93: case 0x94:  /* LINK #n */
-            r[11] = (uint16_t)(r[15] + n);
+            r[11] = (r[15] + n) & 0xFFFF;
             break;
 
         /* ---------------- prefixes ---------------- */
@@ -495,7 +672,6 @@ uint32_t gsu_run(uint32_t max_steps)
             if (mode & MODE_B)
             {
                 SET_REG(n, r[sreg]);
-                break;
             }
             dreg = n;
             continue;
@@ -509,10 +685,9 @@ uint32_t gsu_run(uint32_t max_steps)
             if (mode & MODE_B)
             {
                 v = r[n];
-                SET_REG(dreg, v);
                 zs = v;
                 ov = v & 0x80;
-                break;
+                SET_REG(dreg, v);
             }
             sreg = n;
             continue;
@@ -528,25 +703,22 @@ uint32_t gsu_run(uint32_t max_steps)
             s = r[sreg];
             cy = s & 1;
             v = s >> 1;
-            SET_REG(dreg, v);
             zs = v;
-            break;
+            SET_REG(dreg, v);
 
         case 0x04:  /* ROL */
             s = r[sreg];
             v = ((s << 1) | cy) & 0xFFFF;
             cy = s >> 15;
-            SET_REG(dreg, v);
             zs = v;
-            break;
+            SET_REG(dreg, v);
 
         case 0x97:  /* ROR */
             s = r[sreg];
             v = (s >> 1) | (cy << 15);
             cy = s & 1;
-            SET_REG(dreg, v);
             zs = v;
-            break;
+            SET_REG(dreg, v);
 
         case 0x96:  /* ASR, DIV2 (ALT1: -1 gives 0) */
             s = r[sreg];
@@ -558,48 +730,41 @@ uint32_t gsu_run(uint32_t max_steps)
             if ((mode & MODE_ALT1) && s == 0xFFFF)
 #endif
                 v = 0;
-            SET_REG(dreg, v);
             zs = v;
-            break;
+            SET_REG(dreg, v);
 
         case 0x4D:  /* SWAP */
             s = r[sreg];
             v = ((s << 8) | (s >> 8)) & 0xFFFF;
-            SET_REG(dreg, v);
             zs = v;
-            break;
+            SET_REG(dreg, v);
 
         case 0x4F:  /* NOT */
             v = ~(uint32_t)r[sreg] & 0xFFFF;
-            SET_REG(dreg, v);
             zs = v;
-            break;
+            SET_REG(dreg, v);
 
         case 0x95:  /* SEX */
             v = SEXT8(r[sreg]) & 0xFFFF;
-            SET_REG(dreg, v);
             zs = v;
-            break;
+            SET_REG(dreg, v);
 
         case 0x9E:  /* LOB */
             v = r[sreg] & 0xFF;
-            SET_REG(dreg, v);
             zs = v << 8;
-            break;
+            SET_REG(dreg, v);
 
         case 0xC0:  /* HIB */
             v = r[sreg] >> 8;
-            SET_REG(dreg, v);
             zs = v << 8;
-            break;
+            SET_REG(dreg, v);
 
         case 0x70:  /* MERGE */
             v = (r[7] & 0xFF00) | (r[8] >> 8);
-            SET_REG(dreg, v);
             ov = v & 0xC0C0;
             cy = (v & 0xE0E0) != 0;
             zs = ((v & 0xF0F0) ? 0 : 1) | ((v & 0x8080) ? 0x10000 : 0);
-            break;
+            SET_REG(dreg, v);
 
         /* ---------------- arithmetic and logic ---------------- */
         CASE_16(0x50):  /* ADD Rn, ADC Rn, ADD #n, ADC #n */
@@ -609,9 +774,8 @@ uint32_t gsu_run(uint32_t max_steps)
             cy = v >> 16;
             ov = ~(s ^ o) & (s ^ v) & 0x8000;
             v &= 0xFFFF;
-            SET_REG(dreg, v);
             zs = v;
-            break;
+            SET_REG(dreg, v);
 
         CASE_16(0x60):  /* SUB Rn, SBC Rn, SUB #n, CMP Rn */
             s = r[sreg];
@@ -620,9 +784,9 @@ uint32_t gsu_run(uint32_t max_steps)
             cy = ((v >> 16) & 1) ^ 1;
             ov = (s ^ o) & (s ^ v) & 0x8000;
             v &= 0xFFFF;
+            zs = v;
             if ((mode & 3) != 3)
                 SET_REG(dreg, v);
-            zs = v;
             break;
 
         CASE_1_TO_15(0x70):  /* AND Rn, BIC Rn, AND #n, BIC #n */
@@ -634,28 +798,24 @@ uint32_t gsu_run(uint32_t max_steps)
 #endif
                 o = ~o;
             v = r[sreg] & o & 0xFFFF;
-            SET_REG(dreg, v);
             zs = v;
-            break;
+            SET_REG(dreg, v);
 
         CASE_1_TO_15(0xC0):  /* OR Rn, XOR Rn, OR #n, XOR #n */
             o = (mode & MODE_ALT2) ? n : r[n];
             v = (mode & MODE_ALT1) ? (r[sreg] ^ o) : (r[sreg] | o);
-            SET_REG(dreg, v);
             zs = v;
-            break;
+            SET_REG(dreg, v);
 
         CASE_0_TO_14(0xD0):  /* INC Rn */
             v = (r[n] + 1u) & 0xFFFF;
-            SET_REG(n, v);
             zs = v;
-            break;
+            SET_REG(n, v);
 
         CASE_0_TO_14(0xE0):  /* DEC Rn */
             v = (r[n] - 1u) & 0xFFFF;
-            SET_REG(n, v);
             zs = v;
-            break;
+            SET_REG(n, v);
 
         CASE_16(0x80):  /* MULT Rn, UMULT Rn, MULT #n, UMULT #n: 8x8 */
             s = r[sreg];
@@ -664,9 +824,8 @@ uint32_t gsu_run(uint32_t max_steps)
                 v = (s & 0xFF) * (o & 0xFF);
             else
                 v = (uint32_t)((int32_t)SEXT8(s) * (int32_t)SEXT8(o)) & 0xFFFF;
-            SET_REG(dreg, v);
             zs = v;
-            break;
+            SET_REG(dreg, v);
 
         case 0x9F:  /* FMULT, LMULT: 16x16 signed, by R6 */
         {
@@ -678,13 +837,12 @@ uint32_t gsu_run(uint32_t max_steps)
             {
                 /* LMULT: low word in R4, unless R4 is also the destination,
                    in which case the high word wins and gives the carry */
-                r[4] = (uint16_t)product;
+                r[4] = product & 0xFFFF;
                 if (dreg == 4)
                     cy = (v >> 15) & 1;
             }
-            SET_REG(dreg, v);
             zs = v;
-            break;
+            SET_REG(dreg, v);
         }
 
         /* ---------------- memory ---------------- */
@@ -704,7 +862,6 @@ uint32_t gsu_run(uint32_t max_steps)
             if (!(mode & MODE_ALT1))
                 v |= (uint32_t)RAM(o ^ 1) << 8;
             SET_REG(dreg, v);
-            break;
 
         case 0x90:  /* SBK: store back at the last RAM address used */
             s = r[sreg];
@@ -730,7 +887,7 @@ uint32_t gsu_run(uint32_t max_steps)
             }
             else
             {
-                SET_REG(n, SEXT8(o));
+                SET_REG(n, SEXT8(o) & 0xFFFF);
             }
             break;
 
@@ -763,10 +920,9 @@ uint32_t gsu_run(uint32_t max_steps)
             default: v = rombuf; break;
             case 1:  v = (r[sreg] & 0x00FF) | (rombuf << 8); break;
             case 2:  v = (r[sreg] & 0xFF00) | rombuf; break;
-            case 3:  v = SEXT8(rombuf); break;
+            case 3:  v = SEXT8(rombuf) & 0xFFFF; break;
             }
             SET_REG(dreg, v);
-            break;
 
         case 0xDF:  /* GETC, RAMB (ALT2), ROMB (ALT3) */
             if ((mode & 3) == 2)
@@ -814,14 +970,13 @@ uint32_t gsu_run(uint32_t max_steps)
                 for (p = 0; p < nplanes; p++)
                     if (VRAM(a + ((p >> 1) << 4) + (p & 1)) & bit)
                         v |= 1u << p;
-                SET_REG(dreg, v);
 #ifndef GSU_LEGACY_COMPAT
                 zs = v;
 #endif
-                break;
+                SET_REG(dreg, v);
             }
 
-            r[1]++;
+            r[1] = (r[1] + 1) & 0xFFFF;
             c = colr;
             if (nplanes != 8)
             {
@@ -853,7 +1008,16 @@ uint32_t gsu_run(uint32_t max_steps)
             break;
         }
 
-        /* End of a complete instruction: the prefix state is consumed. */
+        goto end_of_instruction;
+
+    r14_r15_written:
+        if (i == 14)
+            rombuf = ROM_BYTE(r[14]);
+        else
+            JUMP(r[15]);
+
+    end_of_instruction:
+        /* The prefix state is consumed. */
         mode = 0;
         sreg = 0;
         dreg = 0;
@@ -887,7 +1051,7 @@ write_back:
     gsu.last_ram_addr = (uint16_t)lastram;
     gsu.cache_on = (uint8_t)cache_on;
     gsu.paused = (sfr & GSU_SFR_G) != 0;
-    gsu.paused_r14 = r[14];
+    gsu.paused_r14 = (uint16_t)r[14];
 
     return max_steps - left;
 }

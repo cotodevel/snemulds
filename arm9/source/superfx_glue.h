@@ -25,12 +25,15 @@ GNU General Public License for more details.
 extern "C" {
 #endif
 
-/* Cartridge RAM of the GSU. TWL mode only: lives in the upper part of the
-   16 MiB main RAM, which SnemulDS does not use for LoROM games. */
-#define SUPERFX_RAM_ADDRESS  ((uint8 *)(0x02D00000))
+/* Cartridge RAM of the GSU. In the first 4 MiB of main RAM: the only part
+   that goes through the data cache (MPU region 7), and the GSU reads and
+   writes this RAM all the time. Free there: the ROM of a GSU game ends at
+   0x02380200 at most (main.c), and the heap stays below the ROM. */
+#define SUPERFX_RAM_ADDRESS  ((uint8 *)(0x023C0000))
 #define SUPERFX_RAM_SIZE     (128 * 1024)
 
-/* Scratch area right after the GSU RAM, same memory: used instead of the
+/* Scratch area, TWL mode only: in the upper part of the 16 MiB main RAM (not
+   cached), which SnemulDS does not use for LoROM games. Used instead of the
    heap for large temporary buffers (save states), as the heap can reach
    the ROM (see todo/T002). */
 #define SUPERFX_SCRATCH_ADDRESS ((uint8 *)(0x02D20000))

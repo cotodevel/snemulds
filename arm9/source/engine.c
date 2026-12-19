@@ -226,13 +226,6 @@ int initSNESEmpty(bool * firstTime, u32 inApuCacheSamples, bool inApuCacheSample
 }
 
 __attribute__((section(".itcm")))
-#if (defined(__GNUC__) && !defined(__clang__))
-__attribute__((optimize("O0")))
-#endif
-
-#if (!defined(__GNUC__) && defined(__clang__))
-__attribute__ ((optnone))
-#endif
 int go()
 {
   if (CPU.IsBreak) return 0;

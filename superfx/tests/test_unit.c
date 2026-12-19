@@ -11,6 +11,7 @@
 #include <string.h>
 #include "../gsu.h"
 #include "gsu_asm.h"
+#include "testlib.h"
 
 #define Z   GSU_SFR_Z
 #define CY  GSU_SFR_CY
@@ -253,6 +254,78 @@ static void t_slices_rom_buffer(void)
     setr(14, 0x8456);
     gsu_run(100);
     EXPECT("new address used", getr(5), rom_pattern(0x0456));
+}
+
+/*
+ * The loops that the core runs as a block (LOOP/PLOT, word fill) against the
+ * same program cut in slices of one step, where each instruction runs alone.
+ */
+static void t_block_loops(void)
+{
+    static uint8_t io_ref[GSU_IO_SIZE], ram_ref[sizeof(ram)], fill[sizeof(ram)];
+    static const uint32_t slice[] = { 1, 100000, 665, 37, 2 };
+    rng_t g;
+    uint32_t n, pass, steps, steps_ref = 0;
+
+    rng_seed(&g, 77);
+    rng_fill(&g, fill, sizeof(fill));
+    for (n = 0; n < 1500; n++)
+    {
+        const int plot = n & 1;
+        const uint32_t scmr = rng_next(&g) & 0x27, scbr = rng_next(&g) & 0xFF;
+        const uint32_t por = rng_next(&g) & 0x1F, colour = rng_next(&g) & (rng_chance(&g, 30) ? 0xF0 : 0xFF);
+        const uint32_t x = rng_next(&g) & 0xFFFF, y = rng_next(&g) & 0xFF;
+        const uint32_t count = rng_chance(&g, 97) ? 1 + rng_below(&g, plot ? 300 : 1200) : rng_below(&g, 40000);
+        const uint32_t value = rng_chance(&g, 50) ? rng_below(&g, 256) * 0x101 : rng_next(&g) & 0xFFFF;
+        const uint32_t bank = rng_next(&g) & 1, at = 0x9000 + rng_below(&g, 64);
+        const uint32_t ram_size = rng_chance(&g, 80) ? 0x20000 : 0x8000;
+
+        for (pass = 0; pass < sizeof(slice) / sizeof(slice[0]); pass++)
+        {
+            gsu_debug d;
+            uint32_t guard = 600000;
+
+            if (count > 2000 && slice[pass] < 37 && pass)
+                continue;
+            begin_sized(plot ? "line of pixels" : "word fill", ROM_SIZE, ram_size);
+            memcpy(ram, fill, sizeof(ram));
+            io[GSU_IO_SCMR] = (uint8_t)(GSU_SCMR_RON | GSU_SCMR_RAN | scmr);
+            io[GSU_IO_SCBR] = (uint8_t)scbr;
+            IBT(0, (int)bank); RAMB();
+            IBT(0, (int)por); CMODE();
+            IWT(0, colour); COLOR();
+            IWT(0, value); IWT(1, x); IWT(2, y); IWT(12, count); IWT(13, at);
+            JMP(13); NOP();
+            org(0, at);
+            if (!plot) { STW(1); INC(1); }
+            LOOP();
+            if (plot) PLOT(); else INC(1);
+            SBK(); TO(3); FROM(1); ADDI(1);
+            STOP(); NOP();
+            setr(15, 0x8000);
+            io[GSU_IO_SFR] |= GSU_SFR_G;
+            for (steps = 0; guard && (sfr() & GSU_SFR_G); guard--)
+                steps += gsu_run(slice[pass]);
+            gsu_get_debug(&d);
+            if (pass == 0)
+            {
+                memcpy(io_ref, io, sizeof(io));
+                memcpy(ram_ref, ram, sizeof(ram));
+                steps_ref = steps;
+                continue;
+            }
+            checks += 3;
+            if (memcmp(io, io_ref, sizeof(io)) || memcmp(ram, ram_ref, sizeof(ram)) || steps != steps_ref)
+            {
+                failures++;
+                printf("FAIL [%s] case %u, slices of %u: registers %s, RAM %s, %u steps for %u\n", test_name, n,
+                       slice[pass], memcmp(io, io_ref, sizeof(io)) ? "differ" : "ok",
+                       memcmp(ram, ram_ref, sizeof(ram)) ? "differs" : "ok", steps, steps_ref);
+                if (failures > 20)
+                    return;
+            }
+        }
+    }
 }
 
 static void t_slices(void)
@@ -1471,6 +1544,7 @@ int main(void)
     t_start_address();
     t_slices();
     t_slices_rom_buffer();
+    t_block_loops();
     t_moves();
     t_add_sub();
     t_logic();

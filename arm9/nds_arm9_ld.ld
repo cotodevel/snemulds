@@ -62,9 +62,18 @@ SECTIONS
 		. = ALIGN(4);
         KEEP(*(.text.boot))
         KEEP(*(.text))
+		/* TGDS places these in ITCM (about 3.7 KB): SD card access, threads,
+		   timers, display lists. Nothing there runs often while a game is
+		   emulated. The 32 KB of ITCM are for the CPU cores. */
+		. = ALIGN(4);
+		KEEP(*dldi_utils.o(.itcm))
+		KEEP(*sd.twl.o(.itcm))
+		KEEP(*TGDS_threads.o(.itcm))
+		KEEP(*timerTGDS.o(.itcm))
+		KEEP(*ndsDisplayListUtils.o(.itcm))
 		. = ALIGN(4);
     }
-    __text_end = .; 
+    __text_end = .;
 	. = ALIGN(4);
     __rodata_start = .;
     .rodata :
@@ -116,6 +125,7 @@ SECTIONS
         KEEP(*(.itcm))
 		. = ALIGN(4);
     } 
+	ASSERT(SIZEOF(.itcm) <= 32K, "ITCM overflow: the .itcm sections are larger than 32 KB")
     . = ADDR (.arm9stub) + SIZEOF (.arm9stub) + SIZEOF (.itcm);
     __itcm_vma_end__ = .;
 	. = ALIGN(4);
