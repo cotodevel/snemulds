@@ -76,7 +76,7 @@ void	reset_GFX()
   bzero(GFX.spr_info_ext, 32);
   bzero(GFX.SNESPal, 256*2);
   //bzero(GFX.buf_screen.line[0], 256*240);
-  GFX.BG_scroll_reg = 0;
+  GFX.BG_scroll_latch = 0;
   GFX.FS_incr = GFX.OAM_upper_byte = 0;
   GFX.ScreenHeight = 224;
   //bzero(GFX.spr_cnt,240);

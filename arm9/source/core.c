@@ -1011,83 +1011,77 @@ void	W210C(uint32 addr, uint32 value)
     }
 	PPU_PORT[0x0C] = value;    	  
 }
+/* $210D-$2114, scroll registers: written twice, low byte then high byte. All
+   of them share the same latch, which holds the last byte written to any of
+   them. Star Fox counts on it: one write of $E0 to $2111 then one of 0 to
+   $2112 give a BG3 vertical scroll of $E0.
+   After the first write the register of a SNES holds the low byte in its upper
+   half. Games write in the H-blank, so this is never seen; here a line can be
+   drawn between the two writes (Chrono Trigger, name screen: black lines). The
+   register keeps its old value until the second write. A write that was alone
+   counts when another scroll register is written, or at the end of the frame. */
+static int		ScrollPort;			/* waits for its second write, 0: none */
+static uint32	ScrollAlone;		/* its value if there is no second write */
+
+__attribute__((section(".itcm")))
+void	PPU_scroll_flush(void)
+{
+	if (ScrollPort)
+		PPU_PORT[ScrollPort] = ScrollAlone;
+	ScrollPort = 0;
+}
+
+__attribute__((section(".itcm")))
+static void	scroll_write(int port, uint32 value)
+{
+	if (port == ScrollPort)
+	{
+		PPU_PORT[port] = (value << 8) | (uint8)(ScrollAlone >> 8);
+		ScrollPort = 0;
+	}
+	else
+	{
+		PPU_scroll_flush();
+		ScrollPort = port;
+		if (port & 1)	/* horizontal */
+			ScrollAlone = (value << 8) | (GFX.BG_scroll_latch & ~7) | ((PPU_PORT[port] >> 8) & 7);
+		else
+			ScrollAlone = (value << 8) | GFX.BG_scroll_latch;
+	}
+	GFX.BG_scroll_latch = value;
+}
+
 __attribute__((section(".itcm")))
 void	W210D(uint32 addr, uint32 value) {
-     if ((GFX.BG_scroll_reg&0x01)==0) {
-       GFX.old_scrollx[0] = PPU_PORT[0x0D];
-       PPU_PORT[0x0D] = value; GFX.BG_scroll_reg |= 0x01;
-     } else {
-       PPU_PORT[0x0D] += (value<<8); GFX.BG_scroll_reg &= ~0x01;
-//           update_scrollx(0);
-     }
+	scroll_write(0x0D, value);
 }
-__attribute__((section(".itcm")))         
+__attribute__((section(".itcm")))
 void	W210E(uint32 addr, uint32 value) {
-         if ((GFX.BG_scroll_reg&0x02)==0) {
-           GFX.old_scrolly[0] = PPU_PORT[0x0E];
-           PPU_PORT[0x0E] = value; GFX.BG_scroll_reg |= 0x02;
-         } else {
-           PPU_PORT[0x0E] += (value<<8); GFX.BG_scroll_reg &= ~0x02;
-//           update_scrolly(0);
-         }
+	scroll_write(0x0E, value);
 }
-__attribute__((section(".itcm")))         
+__attribute__((section(".itcm")))
 void	W210F(uint32 addr, uint32 value) {
-         if ((GFX.BG_scroll_reg&0x04)==0) {
-           GFX.old_scrollx[1] = PPU_PORT[0x0F];
-           PPU_PORT[0x0F] = value; GFX.BG_scroll_reg |= 0x04;
-         } else {
-           PPU_PORT[0x0F] += (value<<8); GFX.BG_scroll_reg &= ~0x04;
-  //         update_scrollx(1);
-     }
+	scroll_write(0x0F, value);
 }
 __attribute__((section(".itcm")))
 void	W2110(uint32 addr, uint32 value) {
-     if ((GFX.BG_scroll_reg&0x08)==0) {
-       GFX.old_scrolly[1] = PPU_PORT[0x10];
-       PPU_PORT[0x10] = value; GFX.BG_scroll_reg |= 0x08;
-     } else {
-       PPU_PORT[0x10] += (value<<8); GFX.BG_scroll_reg &= ~0x08;
-//           update_scrolly(1);
-     }
+	scroll_write(0x10, value);
 }
-__attribute__((section(".itcm")))     
+__attribute__((section(".itcm")))
 void	W2111(uint32 addr, uint32 value) {
-     if ((GFX.BG_scroll_reg&0x10)==0) {
-       GFX.old_scrollx[2] = PPU_PORT[0x11];
-       PPU_PORT[0x11] = value; GFX.BG_scroll_reg |= 0x10;
-     } else {
-       PPU_PORT[0x11] += (value<<8); GFX.BG_scroll_reg &= ~0x10;
-//           update_scrollx(2);
-     }
-} 
-__attribute__((section(".itcm")))    
-void	W2112(uint32 addr, uint32 value) {
-     if ((GFX.BG_scroll_reg&0x20)==0) {
-       GFX.old_scrolly[2] = PPU_PORT[0x12];
-       PPU_PORT[0x12] = value; GFX.BG_scroll_reg |= 0x20;
-     } else {
-       PPU_PORT[0x12] += (value<<8); GFX.BG_scroll_reg &= ~0x20;
-//           update_scrolly(2);
-     }
+	scroll_write(0x11, value);
 }
-__attribute__((section(".itcm")))     
+__attribute__((section(".itcm")))
+void	W2112(uint32 addr, uint32 value) {
+	scroll_write(0x12, value);
+}
+__attribute__((section(".itcm")))
 void	W2113(uint32 addr, uint32 value) {
-     if ((GFX.BG_scroll_reg&0x40)==0) {
-       PPU_PORT[0x13] = value; GFX.BG_scroll_reg |= 0x40;
-     } else {
-       PPU_PORT[0x13] += (value<<8); GFX.BG_scroll_reg &= ~0x40;
-     } 
-//         GFX.tiles_ry[3] = 8; return;
+	scroll_write(0x13, value);
 }
 __attribute__((section(".itcm")))
 void	W2114(uint32 addr, uint32 value) {
-     if ((GFX.BG_scroll_reg&0x80)==0) {
-       PPU_PORT[0x14] = value; GFX.BG_scroll_reg |= 0x80;
-     } else {
-       PPU_PORT[0x14] += (value<<8); GFX.BG_scroll_reg &= ~0x80;
-     } 
-//         GFX.tiles_ry[3] = 8; return;
+	scroll_write(0x14, value);
 }
 __attribute__((section(".itcm")))
 void	W2115(uint32 addr, uint32 value) 
@@ -1569,43 +1563,31 @@ void	W2180(uint32 addr, uint32 value)
       }
 }
 
+/* Both bytes at once (HDMA). The latch is left alone: the HDMA may come here
+   between two writes of the game, which avoids it on a SNES. */
 void	WW210D(uint32 addr, uint32 value) {
-   GFX.old_scrollx[0] = PPU_PORT[0x0D];
-   PPU_PORT[0x0D] = value;
-//           update_scrollx(0);
+	PPU_PORT[0x0D] = value;
 }         
 void	WW210E(uint32 addr, uint32 value) {
-   GFX.old_scrolly[0] = PPU_PORT[0x0E];
-   PPU_PORT[0x0E] = value;
-//           update_scrolly(0);
+	PPU_PORT[0x0E] = value;
 }         
 void	WW210F(uint32 addr, uint32 value) {
-   GFX.old_scrollx[1] = PPU_PORT[0x0F];
-   PPU_PORT[0x0F] = value;
-//         update_scrollx(1);
+	PPU_PORT[0x0F] = value;
 }
 void	WW2110(uint32 addr, uint32 value) {
-   GFX.old_scrolly[1] = PPU_PORT[0x10];
-   PPU_PORT[0x10] = value;
-//           update_scrolly(1);
+	PPU_PORT[0x10] = value;
 }     
 void	WW2111(uint32 addr, uint32 value) {
-   GFX.old_scrollx[2] = PPU_PORT[0x11];
-   PPU_PORT[0x11] = value;
-//           update_scrollx(2);
+	PPU_PORT[0x11] = value;
 }     
 void	WW2112(uint32 addr, uint32 value) {
-   GFX.old_scrolly[2] = PPU_PORT[0x12];
-   PPU_PORT[0x12] = value;
-//           update_scrolly(2);
+	PPU_PORT[0x12] = value;
 }     
 void	WW2113(uint32 addr, uint32 value) {
-    PPU_PORT[0x13] = value;
-//         GFX.tiles_ry[3] = 8; return;
+	PPU_PORT[0x13] = value;
 }
 void	WW2114(uint32 addr, uint32 value) {
 	PPU_PORT[0x14] = value;
-//         GFX.tiles_ry[3] = 8; return;
 }
 void	WW2122(uint32 addr, uint32 value) {
      if (PPU_PORT[0x21] == 0x200) PPU_PORT[0x21]=0;

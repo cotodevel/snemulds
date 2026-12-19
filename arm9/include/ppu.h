@@ -149,6 +149,7 @@ extern void	PPU_line_handle_BG3();
 extern void	PPU_line_render();
 extern void	PPU_line_render_scaled();
 extern void draw_screen();
+extern void PPU_scroll_flush(void);	/* core.c */
 extern int  PPU_deferred_draw;
 extern void	PPU_setPalette(int c, uint16 rgb);
 extern void	PPU_setScreen(int value);

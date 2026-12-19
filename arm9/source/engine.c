@@ -321,7 +321,7 @@ int go()
 /*      if (GFX.frame_d && (CFG.BG_Layer & 0x10))
         draw_sprites();*/
       draw_screen();
-      GFX.BG_scroll_reg = 0;
+      PPU_scroll_flush();
       SNES.HDMA_line = 0;
       PPU_PORT[0x02] = GFX.Old_SpriteAddress;
       GFX.OAM_upper_byte = 0;

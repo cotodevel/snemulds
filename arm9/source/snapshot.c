@@ -128,7 +128,7 @@ bool	read_snapshot(char *file, uchar nb){
 	CPU.A  = snapshot->A;  CPU.X  = snapshot->X;  CPU.Y  = snapshot->Y;
 	CPU.S  = snapshot->S;  CPU.P  = snapshot->P;  CPU.D  = snapshot->D;
 	CPU.PB = snapshot->PB; CPU.DB = snapshot->DB; CPU.PC = snapshot->PC;
-	GFX.BG_scroll_reg = snapshot->BG_scroll_reg;
+	GFX.BG_scroll_latch = snapshot->BG_scroll_reg;
 	GFX.SC_incr = snapshot->SC_incr; GFX.FS_incr = snapshot->FS_incr;
 	GFX.OAM_upper_byte = snapshot->OAM_upper_byte;
 	SNES.PPU_NeedMultiply = snapshot->PPU_NeedMultiply;
@@ -226,7 +226,7 @@ bool write_snapshot(char *file, unsigned char nb, const char *name){
 	snapshot->S = CPU.S; snapshot->P = CPU.P; snapshot->D = CPU.D;
 	snapshot->PB = CPU.PB; snapshot->DB = CPU.DB; snapshot->PC = CPU.PC;
 
-	snapshot->BG_scroll_reg = GFX.BG_scroll_reg;
+	snapshot->BG_scroll_reg = GFX.BG_scroll_latch;
 	snapshot->SC_incr = GFX.SC_incr; snapshot->FS_incr = GFX.FS_incr;
 	snapshot->OAM_upper_byte = GFX.OAM_upper_byte;
 	snapshot->PPU_NeedMultiply = SNES.PPU_NeedMultiply;

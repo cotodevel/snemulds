@@ -95,7 +95,7 @@ struct s_gfx
 
   int		tiles_dirty;
 
-  int		BG_scroll_reg;
+  int		BG_scroll_latch;	/* last byte written to $210D-$2114 */
   int		Graph_enabled;
   int		Blank_Screen;
   int		was_not_blanked;
