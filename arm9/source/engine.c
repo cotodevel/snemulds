@@ -239,6 +239,7 @@ static __attribute__((noinline)) void draw_frame(void)
 __attribute__((section(".itcm")))
 int go()
 {
+  SNEMULDS_IPC->APU_HOLD = 0;
   if (CPU.IsBreak) return 0;
 	
   while (1)
@@ -254,6 +255,10 @@ int go()
 			GFX.need_update = 0;
     	}
 		GFX.v_blank = 0;
+		/* until the next call: the menu, the frame counter (0.5 ms)... stop
+		   the 65816 as the drawing does */
+		if (APU_port_lines)
+			SNEMULDS_IPC->APU_HOLD = 1;
 		return 0;
 	}
 	

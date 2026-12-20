@@ -45,12 +45,25 @@ USA
 #include "dsregs_asm.h"
 #endif
 
+#ifdef ARM7
+static void ClearPlayBuffer(void)
+{
+	int i;
+	for (i = 0; i < MIXBUFSIZE * 4; i++)
+		playBuffer[i] = 0;
+}
+#endif
+
 //inherits what is defined in: ipcfifoTGDS.c
 #ifdef ARM9
 __attribute__((section(".itcm")))
 #endif
 #if (defined(__GNUC__) && !defined(__clang__))
+#ifdef ARM7
+__attribute__((optimize("Os")))	// every byte counts: the stack needs what the program leaves
+#else
 __attribute__((optimize("O0")))
+#endif
 #endif
 #if (!defined(__GNUC__) && defined(__clang__))
 __attribute__ ((optnone))
@@ -106,9 +119,7 @@ void HandleFifoNotEmptyWeakRef(uint32 cmd1,uint32 cmd2){
                 cyclesToExecute = spcCyclesPerSec / (MIXRATE / MIXBUFSIZE); 
             }
 
-			for (i = 0; i < MIXBUFSIZE * 4; i++) {
-				playBuffer[i] = 0;
-			}
+			ClearPlayBuffer();
 			update_spc_ports(); //APU Ports from SnemulDS properly binded with Assembly APU Core
 			ApuReset(apuCacheSamples, apuCacheSamplesTWLMode, savedROMForAPUCache);
 			DspReset();
@@ -123,10 +134,7 @@ void HandleFifoNotEmptyWeakRef(uint32 cmd1,uint32 cmd2){
 				break;	//see APU_command_sure()
 			// Reset
 			StopSoundSPC();
-			int i = 0;
-			for (i = 0; i < MIXBUFSIZE * 4; i++) {
-				playBuffer[i] = 0;
-			}
+			ClearPlayBuffer();
 
 			SNEMULDS_IPC->APU_ADDR_CNT = 0; 
 			ApuReset(apuCacheSamples, apuCacheSamplesTWLMode, savedROMForAPUCache);
@@ -139,7 +147,9 @@ void HandleFifoNotEmptyWeakRef(uint32 cmd1,uint32 cmd2){
 		}
 		break;
 		case SNEMULDS_APUCMD_PAUSE:{ //case 0x00000002:{
-			// Pause/unpause
+			if (cmd2 != APU_CMD_NEXT(cmd1))
+				break;
+			// Pause/unpause. The SPC stands still as well, see main()
 			if (!paused) {
 				StopSoundSPC();
 			} else {
@@ -148,16 +158,14 @@ void HandleFifoNotEmptyWeakRef(uint32 cmd1,uint32 cmd2){
 			if (SPC_disable)
 				SPC_disable = false;        
 			paused = !paused;
+			SNEMULDS_IPC->APU_CMD_DONE = cmd2;
 		}
 		break;
 		case SNEMULDS_APUCMD_PLAYSPC:{ //case 0x00000003:{ // PLAY SPC
 			//Reset APU
 			StopSoundSPC();
 			
-			int i = 0;
-			for (i = 0; i < MIXBUFSIZE * 4; i++) {
-				playBuffer[i] = 0;
-			}
+			ClearPlayBuffer();
 			
 			SNEMULDS_IPC->APU_ADDR_CNT = 0; 
 			ApuReset(apuCacheSamples, apuCacheSamplesTWLMode, savedROMForAPUCache);
@@ -185,27 +193,17 @@ void HandleFifoNotEmptyWeakRef(uint32 cmd1,uint32 cmd2){
 		break;        
 		
 		case SNEMULDS_APUCMD_CLRMIXERBUF:{ //case 0x00000005:{ // CLEAR MIXER BUFFER 
-			int i = 0;
-			for (i = 0; i < MIXBUFSIZE * 4; i++) {
-				playBuffer[i] = 0;
-			}
+			ClearPlayBuffer();
 		}
 		break;
 
-		case SNEMULDS_APUCMD_SAVESPC:{ //case 0x00000006:{ // //Save APU Memory Snapshot -> u8 * inSPCBuffer @ ARM9 EWRAM
-			//SaveSpc((const u8*)cmd2);
-			struct sIPCSharedTGDS * TGDSIPC = getsIPCSharedTGDS();
-			uint32 * fifomsg = (uint32 *)&TGDSIPC->fifoMesaggingQueue[0];
-			fifomsg[40] = (uint32)0;	//release ARM9 APU_playSpc()
-		}
-		break;  
-			
-		case SNEMULDS_APUCMD_LOADSPC:{ //case 0x00000007:{ // LOAD state 
-			//LoadSpc((const u8*)cmd2);
-			struct sIPCSharedTGDS * TGDSIPC = getsIPCSharedTGDS();
-			uint32 * fifomsg = (uint32 *)&TGDSIPC->fifoMesaggingQueue[0];
-			fifomsg[40] = (uint32)0;	//release ARM9 APU_loadSpc()
-			SNEMULDS_IPC->APU_ADDR_CNT = 0; 
+		case SNEMULDS_APUCMD_SAVESPC:	//ARM9: APU_copyState(), the SPC is stopped
+		case SNEMULDS_APUCMD_LOADSPC:{
+			if (cmd2 != APU_CMD_NEXT(cmd1))
+				break;
+			ApuCopyState((uint8*)SNEMULDS_IPC->APU_STATE_BUFFER, cmd1 == SNEMULDS_APUCMD_LOADSPC);
+			SPC_disable = false;
+			SNEMULDS_IPC->APU_CMD_DONE = cmd2;
 		}
 		break;
 		#endif

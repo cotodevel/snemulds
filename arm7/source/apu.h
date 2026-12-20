@@ -66,6 +66,7 @@ extern uint8 MakeRawPSWFromState(uint32 state[16]);
 extern void SetStateFromRawPSW(uint32 state[16], uint8 psw);
 extern void ApuReset(u32 inApuCacheSamples, bool inApuCacheSamplesTWLMode, u32 * inSavedROMForAPUCache);
 extern void ApuPrepareStateAfterReload();
+extern void ApuCopyState(uint8 *buffer, bool load);
 extern void ApuUpdateTimers(uint32 cycles); //pocketspcv0.9 only
 extern void ApuWriteControlByte(uint8 byte);
 extern uint32 ApuReadCounter(uint32 address); //pocketspcv0.9 only

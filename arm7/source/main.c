@@ -95,7 +95,7 @@ int main(int _argc, char **_argv) {
     struct sIPCSharedTGDSSpecific* TGDSUSERIPC = SNEMULDS_IPC;
     while (1) {
 		if(SPC_disable == false){
-			if(TGDSUSERIPC->APU_HOLD == 0)
+			if(TGDSUSERIPC->APU_HOLD == 0 && !paused)
 				ApuRun(cyclesToExecute);
         }
 		else{

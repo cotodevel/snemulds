@@ -623,6 +623,7 @@ int selectSong(char *name)
 		return -1;
 	}
 	//GUI_printf("WAITING");
+	SNEMULDS_IPC->APU_HOLD = 0;	// see go()
 	APU_playSpc(spcFile);	//blocking, wait APU init
 	TGDSARM9Free(spcFile);
 	return 0;

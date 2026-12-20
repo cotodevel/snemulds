@@ -40,8 +40,9 @@ struct sIPCSharedTGDSSpecific{
 	int APUSlowdown; 
 	char snesHeaderName[22];
 	volatile uint32	APU_CMD_DONE;	//number of the last stop or reset command done by the ARM7
-	volatile uint32	APU_HOLD;	//1: the SPC waits, the 65816 is stopped during a handshake (draw_frame, arm9 engine.c)
+	volatile uint32	APU_HOLD;	//1: the SPC waits, the 65816 is stopped during a handshake (draw_frame and go, arm9 engine.c)
 	volatile uint32	APU_GUARD;	//1: the SPC has just written a port and has not done its next instructions yet (MemWriteApuPort, ApuRun)
+	uint32	APU_STATE_BUFFER;	//SAVESPC, LOADSPC: where the ARM7 copies the state of the SPC, see ApuCopyState
 };
 
 // Project Specific
@@ -63,6 +64,12 @@ struct sIPCSharedTGDSSpecific{
 #define TGDS_ARM7_MALLOCSIZE (int)( (32*1024) )
 
 #define playBuffer ((s16*)TGDS_ARM7_MALLOCSTART)
+
+//Save states, SPC block: header (ARM9), then what ApuCopyState() (arm7 apumisc.c) copies.
+//The first APU_STATE_OLD bytes are where older files have zeros.
+#define APU_STATE_HEADER 0x100
+#define APU_STATE_OLD 0x10200
+#define APU_STATE_SIZE 0x10600
 
 #define SNEMULDS_IPC ((struct sIPCSharedTGDSSpecific*)( ((int)0x2FFF000) - (80*16)))
 //Number of the next stop or reset command, see APU_command_sure() in arm9 apu.c

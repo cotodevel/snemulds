@@ -2043,7 +2043,10 @@ void	update_joypads()
 {
   int joypad = get_joypad();
 #ifdef SNEMULDS_AUTOTEST
+  if (APU_port_lines)		/* the log takes time: as draw_frame() */
+    SNEMULDS_IPC->APU_HOLD = 1;
   autotest_frame();
+  SNEMULDS_IPC->APU_HOLD = 0;
   joypad |= autotest_keys();
   autotest_input(joypad);
 #endif

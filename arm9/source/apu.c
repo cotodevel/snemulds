@@ -53,11 +53,12 @@ static bool APU_wait(volatile uint32 * address, uint32 value)
 	return (*address == value);
 }
 
-/* Stop and reset must not be lost: the game would wait for the SPC forever. They
-   come with a number, which the ARM7 gives back once they are done, and they are
-   sent again if it does not. The ARM7 skips a number that is not the next one,
-   so a command sent twice is done once. The low byte of the number is the one of
-   the command: the read of an empty FIFO can give an old command. */
+/* Stop, reset, pause and save states must not be lost: the game would wait for the
+   SPC forever. They come with a number, which the ARM7 gives back once they are
+   done, and they are sent again if it does not. The ARM7 skips a number that is
+   not the next one, so a command sent twice is done once. The low byte of the
+   number is the one of the command: the read of an empty FIFO can give an old
+   command. */
 static void APU_command_sure(uint32 command)
 {
 	uint32 number = APU_CMD_NEXT(command);
@@ -108,7 +109,7 @@ __attribute__ ((optnone))
 #endif
 void	APU_pause()
 {
-    APU_command(SNEMULDS_APUCMD_PAUSE); //APU_command(0x00000002);
+    APU_command_sure(SNEMULDS_APUCMD_PAUSE); //APU_command(0x00000002);
 }
 
 #if (defined(__GNUC__) && !defined(__clang__))
@@ -152,50 +153,40 @@ void	APU_playSpc(u8 * inSPCBuffer)
 	}
 }
 
-//Requires an empty buffer[0x10200] @ inSPCBuffer, saves ARM7 SNES APUMEMORY into it
-#if (defined(__GNUC__) && !defined(__clang__))
-__attribute__((optimize("O0")))
-#endif
+/* The SPC in a save state: its memory, registers, timers, ports and the sound chip.
+   Files written before have zeros in this place: APU_loadSpc() then says false
+   and the SPC goes on as it is. */
+#define APU_STATE_MAGIC 0x31435053	/* SPC1 */
+#define APU_STATE_WORD(buffer, offset) (*(uint32 *)((buffer) + (offset)))
 
-#if (!defined(__GNUC__) && defined(__clang__))
-__attribute__ ((optnone))
-#endif
-void	APU_saveSpc(u8 * inSPCBuffer)
+static void APU_copyState(uint32 command, u8 * buffer)
 {
-	struct sIPCSharedTGDS * TGDSIPC = getsIPCSharedTGDS();
-	uint32 * fifomsg = (uint32 *)&TGDSIPC->fifoMesaggingQueue[0];
-	fifomsg[40] = (uint32)0xFFFFC070;
-	
-	//prevent APU from desync
-	SendFIFOWords(SNEMULDS_APUCMD_SAVESPC, (u32)inSPCBuffer);	//APU_command(0x00000006);
-	
-	while((uint32)fifomsg[40] == (uint32)0xFFFFC070){
-		swiDelay(2);
-	}
-	
-	coherent_user_range_by_size((uint32)inSPCBuffer, (int)0x10200);
+	/* nothing of the buffer may stay in the cache while the ARM7 uses it */
+	coherent_user_range_by_size((uint32)buffer, APU_STATE_SIZE);
+	APU_stop();	// the ARM7 starts the SPC again after the copy
+	SNEMULDS_IPC->APU_STATE_BUFFER = (uint32)buffer + APU_STATE_HEADER;
+	APU_command_sure(command);
+	coherent_user_range_by_size((uint32)buffer, APU_STATE_SIZE);
 }
 
-#if (defined(__GNUC__) && !defined(__clang__))
-__attribute__((optimize("O0")))
-#endif
-
-#if (!defined(__GNUC__) && defined(__clang__))
-__attribute__ ((optnone))
-#endif
-void	APU_loadSpc(u8 * inSPCBuffer)
+//buffer: APU_STATE_SIZE bytes
+void	APU_saveSpc(u8 * buffer)
 {
-	coherent_user_range_by_size((uint32)inSPCBuffer, (int)0x10200);	
-	struct sIPCSharedTGDS * TGDSIPC = getsIPCSharedTGDS();
-	uint32 * fifomsg = (uint32 *)&TGDSIPC->fifoMesaggingQueue[0];
-	fifomsg[40] = (uint32)0xFFFFC070;
-	
-	//prevent APU from desync
-	SendFIFOWords(SNEMULDS_APUCMD_LOADSPC, (u32)inSPCBuffer);	//APU_command(0x00000007);
-	
-	while((uint32)fifomsg[40] == (uint32)0xFFFFC070){
-		swiDelay(2);
-	}
+	memset(buffer, 0, APU_STATE_SIZE);
+	APU_STATE_WORD(buffer, 0) = APU_STATE_MAGIC;
+	APU_STATE_WORD(buffer, 4) = APU_STATE_SIZE;
+	APU_STATE_WORD(buffer, APU_STATE_SIZE - 4) = APU_STATE_MAGIC;
+	APU_copyState(SNEMULDS_APUCMD_SAVESPC, buffer);
+}
+
+bool	APU_loadSpc(u8 * buffer)
+{
+	if (APU_STATE_WORD(buffer, 0) != APU_STATE_MAGIC ||
+	    APU_STATE_WORD(buffer, 4) != APU_STATE_SIZE ||
+	    APU_STATE_WORD(buffer, APU_STATE_SIZE - 4) != APU_STATE_MAGIC)
+		return false;
+	APU_copyState(SNEMULDS_APUCMD_LOADSPC, buffer);
+	return true;
 }
 
 #if (defined(__GNUC__) && !defined(__clang__))

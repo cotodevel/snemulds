@@ -581,16 +581,15 @@ void autotest_idle(void)
 
 	if (!active)
 		return;
-	/* Load only after the game has sent its sound driver to the SPC (it
-	   does it in its first frames, ~60 for Yoshi's Island): the SPC state
-	   is not part of a save state (the ARM7 SaveSpc/LoadSpc commands are
-	   disabled), a load at power-on leaves the SPC in its boot ROM and the
-	   game never gets the sound echo it waits for (ticket T011). */
+	/* Files without the SPC need the sound driver of the game to be there
+	   already (T011, T012): load only after the first frames. */
 	if (load_slot >= 0 && frame >= LOAD_AFTER_FRAMES)
 	{
 		int ok;
 
 		state_file(file);
+		if (CFG.Sound_output)	/* as the menu does */
+			APU_pause();
 		ok = read_snapshot(file, (uchar)load_slot);
 		if (ok)
 		{
@@ -598,17 +597,8 @@ void autotest_idle(void)
 			SNES_update();
 			PPU_update();
 		}
-		/* read_snapshot() stops the SPC (SPCDISABLE) and the ARM7 LOADSPC
-		   command does not start it again. The GUI load path does it with
-		   APU_pause() (it paused the APU when the menu opened). Here the APU
-		   was running: pause + unpause clears SPC_disable and restarts the
-		   sound. Without it the game never gets the sound ID echo on $2143,
-		   its sound queue ($0059) overflows over $0060-$0077 (ticket T011). */
 		if (CFG.Sound_output)
-		{
 			APU_pause();
-			APU_pause();
-		}
 		snprintf(msg, sizeof(msg), "AUTOTEST load %d %s", load_slot, ok ? "ok" : "FAILED");
 		autotest_print(msg);
 		load_slot = -1;
@@ -646,7 +636,11 @@ void autotest_idle(void)
 		state_file(file);
 		CPU_pack();
 		sum0 = rom_sum();
+		if (CFG.Sound_output)
+			APU_pause();
 		ok = write_snapshot(file, (uint8)save_slot, "autotest");
+		if (CFG.Sound_output)
+			APU_pause();
 		sum1 = rom_sum();
 		probe = malloc(4096);
 		snprintf(dbg, sizeof(dbg), "AUTOTEST rom %08lX sum %08lX -> %08lX, malloc(4096)=%08lX",

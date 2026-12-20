@@ -1,6 +1,7 @@
 #include <string.h>
 #include "spcdefs.h"
 #include "apu.h"
+#include "dsp.h"
 #include "ipcfifoTGDSUser.h"
 #include "biosTGDS.h"
 #include "main.h"
@@ -108,6 +109,47 @@ void ApuPrepareStateAfterReload() {
 		for (i=0; i<=0x3F; i++) APU_MEM[0xFFC0 + i] = iplRom[i];
 	} else {
 		for (i=0; i<=0x3F; i++) APU_MEM[0xFFC0 + i] = APU_EXTRA_MEM[i];
+	}
+}
+
+// Save states: copies all there is to know about the SPC and its sound chip to
+// or from the buffer. The main loop has to be out of ApuRun (APU_stop, arm9).
+// A change here needs another APU_STATE_MAGIC (arm9 apu.c).
+extern uint16 echoCursor;
+
+void ApuCopyState(uint8 *buffer, bool load) {
+	static const struct { void *data; uint32 size; } parts[] = {
+		{ (void*)APU_RAM_ADDRESS, 0x10000 },
+		{ DSP_MEM, sizeof(DSP_MEM) },
+		{ APU_EXTRA_MEM, sizeof(APU_EXTRA_MEM) },
+		{ APU_STATE, sizeof(APU_STATE) },
+		{ timers, sizeof(timers) },
+		{ channels, sizeof(channels) },
+		{ (void*)SNEMULDS_IPC, 8 },	// the ports, both ways
+		{ &apuTimerSkipCycles, 4 },
+		{ &APU_SP, 2 },
+		{ &echoCursor, 2 },
+		{ &apuShowRom, 1 },
+	};
+	typedef char sizeCheck[0x10000 + sizeof(DSP_MEM) + sizeof(APU_EXTRA_MEM) + sizeof(APU_STATE) +
+		sizeof(timers) + sizeof(channels) + 17 <= APU_STATE_SIZE - APU_STATE_HEADER - 4 ? 1 : -1];
+	int i;
+
+	for (i = 0; i < (int)(sizeof(parts) / sizeof(parts[0])); i++) {
+		if (load)
+			memcpy(parts[i].data, buffer, parts[i].size);
+		else
+			memcpy(buffer, parts[i].data, parts[i].size);
+		buffer += parts[i].size;
+	}
+	if (load) {
+		// Addresses of the build that wrote the file
+		APU_STATE[5] += (uint32)APU_MEM - APU_STATE[3];
+		APU_STATE[3] = (uint32)APU_MEM;
+		APU_STATE[7] = (uint32)CpuJumpTable;
+		// echoDelay and echoBase
+		DspWriteByte(DSP_MEM[DSP_EDL], DSP_EDL);
+		DspWriteByte(DSP_MEM[DSP_ESA], DSP_ESA);
 	}
 }
 
