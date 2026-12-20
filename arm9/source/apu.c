@@ -28,6 +28,45 @@ GNU General Public License for more details.
 #include "biosTGDS.h"
 #include "nds_cp15_misc.h"
 
+/* The FIFO handler of TGDS reads two words without checking that the second one
+   is there. An interrupt between the two writes is enough to lose a command. */
+static void APU_send(uint32 command, uint32 value)
+{
+	uint32 ime = REG_IME;
+	REG_IME = 0;
+	SendFIFOWords(command, value);
+	REG_IME = ime;
+}
+
+/* Waits 100 ms at most */
+static bool APU_wait(volatile uint32 * address, uint32 value)
+{
+	uint16 vcount = REG_VCOUNT;
+	int lines = 0;
+	
+	while ((*address != value) && (lines < 263 * 6)) {
+		if (REG_VCOUNT != vcount) {
+			vcount = REG_VCOUNT;
+			lines++;
+		}
+	}
+	return (*address == value);
+}
+
+/* Stop and reset must not be lost: the game would wait for the SPC forever. They
+   come with a number, which the ARM7 gives back once they are done, and they are
+   sent again if it does not. The ARM7 skips a number that is not the next one,
+   so a command sent twice is done once. The low byte of the number is the one of
+   the command: the read of an empty FIFO can give an old command. */
+static void APU_command_sure(uint32 command)
+{
+	uint32 number = APU_CMD_NEXT(command);
+	
+	do {
+		APU_send(command, number);
+	} while (APU_wait(&SNEMULDS_IPC->APU_CMD_DONE, number) == false);
+}
+
 ////////////////////////////////////////////////////////////////////////////
 // Definitions
 ////////////////////////////////////////////////////////////////////////////
@@ -41,7 +80,7 @@ __attribute__ ((optnone))
 #endif
 void	APU_reset()
 {
-    APU_command(SNEMULDS_APUCMD_RESET); //APU_command(0x00000001);
+    APU_command_sure(SNEMULDS_APUCMD_RESET); //APU_command(0x00000001);
 }
 
 #if (defined(__GNUC__) && !defined(__clang__))
@@ -82,12 +121,13 @@ __attribute__ ((optnone))
 void	APU_stop()
 {
 #ifndef IN_EMULATOR	
-	APU_command(SNEMULDS_APUCMD_SPCDISABLE); //APU_command(0x00000004);
-	// Wait the APU disabling
-	
-	while (SNEMULDS_IPC->APU_ADDR_ANS != 0xFF00FF00){
-		
-	}
+	// Wait until the main loop of the ARM7 is out of the SPC core: a reset done
+	// in the middle of a time slice is undone when the slice ends. The answer
+	// of an earlier stop does not count.
+	do {
+		APU_command_sure(SNEMULDS_APUCMD_SPCDISABLE); //APU_command(0x00000004);
+		SNEMULDS_IPC->APU_ADDR_ANS = 0;
+	} while (APU_wait((volatile uint32 *)&SNEMULDS_IPC->APU_ADDR_ANS, 0xFF00FF00) == false);
 #endif	
 }
 
@@ -180,5 +220,5 @@ __attribute__ ((optnone))
 #endif
 void APU_command(uint32 command){
 	//prevent APU from desync
-	SendFIFOWords(command, 0);
+	APU_send(command, 0);
 }

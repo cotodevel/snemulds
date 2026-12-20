@@ -39,6 +39,7 @@ struct sIPCSharedTGDSSpecific{
 	uint32	APU_ADDR_CNT;	//#define APU_ADDR_CNT ((volatile uint32*)(0x2800000-60))	/ 0x27fffc4 // used a SNES SCanline counter, unused by snemulds
 	int APUSlowdown; 
 	char snesHeaderName[22];
+	volatile uint32	APU_CMD_DONE;	//number of the last stop or reset command done by the ARM7
 };
 
 // Project Specific
@@ -62,6 +63,8 @@ struct sIPCSharedTGDSSpecific{
 #define playBuffer ((s16*)TGDS_ARM7_MALLOCSTART)
 
 #define SNEMULDS_IPC ((struct sIPCSharedTGDSSpecific*)( ((int)0x2FFF000) - (80*16)))
+//Number of the next stop or reset command, see APU_command_sure() in arm9 apu.c
+#define APU_CMD_NEXT(command) ( (((SNEMULDS_IPC->APU_CMD_DONE >> 8) + 1) << 8) | ((command) & 0xFF) )
 #define ALIGNED __attribute__ ((aligned(4)))
 
 #endif

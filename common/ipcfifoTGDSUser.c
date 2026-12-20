@@ -119,6 +119,8 @@ void HandleFifoNotEmptyWeakRef(uint32 cmd1,uint32 cmd2){
 		
 		case SNEMULDS_APUCMD_RESET: //case 0x00000001:
 		{
+			if (cmd2 != APU_CMD_NEXT(cmd1))
+				break;	//see APU_command_sure()
 			// Reset
 			StopSoundSPC();
 			int i = 0;
@@ -133,6 +135,7 @@ void HandleFifoNotEmptyWeakRef(uint32 cmd1,uint32 cmd2){
 			SetupSoundSPC();
 			paused = false;
 			SPC_disable = false;
+			SNEMULDS_IPC->APU_CMD_DONE = cmd2;
 		}
 		break;
 		case SNEMULDS_APUCMD_PAUSE:{ //case 0x00000002:{
@@ -173,8 +176,11 @@ void HandleFifoNotEmptyWeakRef(uint32 cmd1,uint32 cmd2){
 		break;
 			
 		case SNEMULDS_APUCMD_SPCDISABLE:{ //case 0x00000004:{ // DISABLE 
+			if (cmd2 != APU_CMD_NEXT(cmd1))
+				break;
 			SPC_disable = true;
 			SNEMULDS_IPC->APU_ADDR_CNT = 0;
+			SNEMULDS_IPC->APU_CMD_DONE = cmd2;
 		}
 		break;        
 		
