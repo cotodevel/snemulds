@@ -144,7 +144,9 @@ int		BG3HasHighPriorityTiles = 1;
 /* Mode 1: every visible BG1 tile has the priority bit (menus, frames).
    BG1 then goes in front of the priority 2 sprites, as on the SNES
    (OBJ3 > BG1H > BG2H > OBJ2 > ...), and the priority 3 sprites move up
-   with it. Updated whenever the BG1 map is converted (draw_plane). */
+   with it. With the BG3 priority bit, BG3 has DS priority 0: BG1 stays at 1
+   and the priority 2 sprites go down to 2, with BG2 (draw_sprites).
+   Updated whenever the BG1 map is converted (draw_plane). */
 int		BG1AllHigh = 0;
 
 /* DS map that draw_plane_body fills, when not the BG's own map (BG3 split). */
@@ -1453,7 +1455,13 @@ void	draw_plane(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
   if (bg != 2)
   {
     if (bg == 0)
+    {
+      int old = BG1AllHigh;
+
       BG1_scan_priority(bg_mode, nb_tilex, nb_tiley, tile_size);
+      if (BG1AllHigh != old)
+        GFX.Sprites_table_dirty = 1;	/* their priority depends on it */
+    }
     draw_plane_body(bg, bg_mode, nb_tilex, nb_tiley, tile_size);
     return;
   }
@@ -1883,6 +1891,13 @@ void draw_sprites(/*unsigned char pf*/)
 			    CFG.LayersConf == 0 && CFG.TilePriorityBG == -1 &&
 			    !(PPU_PORT[0x05]&8))
 				sprite.pr = 0;
+			/* BG3 in front of everything (BG3H > OBJ3 > BG1H > BG2H >
+			   OBJ2): BG1 cannot move up, the priority 2 sprites go
+			   behind it (fence of Super Castlevania IV, level 1) */
+			if (GFX.spr_info[i].pf_priority == 2 && BG1AllHigh && sprite.pr == 1 &&
+			    CFG.LayersConf == 0 && CFG.TilePriorityBG == -1 &&
+			    (PPU_PORT[0x05]&0x0F) == 0x09)
+				sprite.pr = 2;
 
 			spr_size = GFX.spr_info_ext[i>>2]&(1<<((i&0x3)<<1)+1);
 
