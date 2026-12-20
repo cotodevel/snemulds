@@ -920,6 +920,7 @@ void IO_setword(int addr, uint32 address, uint16 word){
 		   the SPC took the new index with the old data (todo/T029) */
 		if ((address & 0xFFFD) == 0x2140 && CFG.Sound_output && !CFG.SoundPortSync) {
 			APU_port_lines = APU_PORT_LINES;
+			APU_wait_guard();
 			*(volatile uint16 *)&SNEMULDS_IPC->PORT_SNES_TO_SPC[address & 2] = word;
 			return;
 		}

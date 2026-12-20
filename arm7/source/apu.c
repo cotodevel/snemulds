@@ -46,6 +46,10 @@ uint32 APU_STATE[16];
 
 volatile struct ApuPortGuard apuPortGuard ALIGNED;
 
+// APU_GUARD_OFFSET in apudef.h
+typedef char apuGuardOffsetCheck[__builtin_offsetof(struct sIPCSharedTGDSSpecific, APU_GUARD) -
+	__builtin_offsetof(struct sIPCSharedTGDSSpecific, PORT_SPC_TO_SNES) == 64 ? 1 : -1];
+
 // Runs the SPC for a time slice. Between two slices the ARM7 sleeps, and an
 // interrupt can stop it for long, while the 65816 goes on. A sound driver
 // counts on its next few instructions being done before the SNES reacts to a
@@ -54,12 +58,16 @@ volatile struct ApuPortGuard apuPortGuard ALIGNED;
 //   MOV A,$F5       "more data?", before the SNES reuses $2141 for the data
 // So PORT_GUARD_CYCLES SPC cycles run right after a port write, with the
 // interrupts off, even if the slice has to be longer (the next one is shorter).
+// The ARM9 does not write a port meanwhile (APU_wait_guard in arm9
+// core.c): Terranigma acknowledges a byte, then reads it, and the next one was
+// already there (todo/T033).
 void ApuRun(uint32 cycles) {
 	ApuExecute(cycles);
 	while (apuPortGuard.active != 0) {
 		apuPortGuard.active = 0;
 		APU_STATE[6] += apuPortGuard.cycles << 3;	// CYCLE_SHIFT
 		apuPortGuard.cycles = 0;
+		SNEMULDS_IPC->APU_GUARD = 0;
 		REG_IME = 1;
 		ApuExecute(0);	// the rest of the slice, if any
 	}
@@ -127,6 +135,7 @@ void ApuReset(u32 inApuCacheSamples, bool inApuCacheSamplesTWLMode, u32 * inSave
     int i = 0;
 	apuSleeping = 0;
 	memset((void*)&apuPortGuard, 0, sizeof(apuPortGuard));
+	SNEMULDS_IPC->APU_GUARD = 0;
 	
 	if(inApuCacheSamples == 1){ //APU Cache Samples enabled?
 		brrHash = (u32*)inSavedROMForAPUCache;

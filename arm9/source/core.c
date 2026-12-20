@@ -763,6 +763,16 @@ uint32	R213F(uint32 addr)
 int	APU_port_lines;
 #define	APU_PORT_USED()	(APU_port_lines = APU_PORT_LINES)
 
+/* Before each write of a port: the SPC may have acknowledged a byte without
+   having read it yet, see ApuRun() in arm7 apu.c. About 10 us at most; the limit
+   is only there to never hang. */
+__attribute__((noinline)) void	APU_wait_guard(void)
+{
+	int i;
+
+	for (i = 0; i < 1000 && SNEMULDS_IPC->APU_GUARD; i++) ;
+}
+
 __attribute__((section(".itcm")))      
 uint32	R2140(uint32 addr)
 {
@@ -1454,6 +1464,7 @@ void	W2140(uint32 addr, uint32 value)
 	APU_PORT_USED();
     if (CFG.Sound_output)
     {    
+		APU_wait_guard();
 		if (CFG.SoundPortSync & 0x10)
     		pseudoSleep(SYNC_TIME);
 		if (CFG.SoundPortSync & 1)
@@ -1478,6 +1489,7 @@ void	W2141(uint32 addr, uint32 value)
 	APU_PORT_USED();
     if (CFG.Sound_output)
     {
+		APU_wait_guard();
 		if (CFG.SoundPortSync & 0x20)
     		pseudoSleep(SYNC_TIME);
 		if (CFG.SoundPortSync & 2)
@@ -1514,6 +1526,7 @@ void	W2142(uint32 addr, uint32 value)
 	APU_PORT_USED();
     if (CFG.Sound_output)
     {    
+		APU_wait_guard();
     	if (CFG.SoundPortSync & 0x40)
     		pseudoSleep(SYNC_TIME);    	
 		if (CFG.SoundPortSync & 4)
@@ -1539,6 +1552,7 @@ void	W2143(uint32 addr, uint32 value)
 	APU_PORT_USED();
     if (CFG.Sound_output)
     {  
+		APU_wait_guard();
     	if (CFG.SoundPortSync & 0x80)
     		pseudoSleep(SYNC_TIME);    	
 		if (CFG.SoundPortSync & 8)

@@ -75,6 +75,8 @@ MemWriteApuPort:
 	str r2, [r1, #0x208]		@ REG_IME
 	ldr r1, =ADDRPORT_SPC_TO_SNES
 	ldr r1, [r1]
+	mov r2, #1
+	str r2, [r1, #APU_GUARD_OFFSET]	@ before the SNES can see the value
 	sub r2, r12, #0xF4
 	strb r0, [r1, r2]
 	ldr r1, =apuPortGuard
