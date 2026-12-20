@@ -783,7 +783,7 @@ int main(int argc, char ** argv){
 		TWLSetTouchscreenTWLMode();
 	}
 	
-	SNEMULDS_IPC->APU_ADDR_CNT = SNEMULDS_IPC->APU_ADDR_ANS = SNEMULDS_IPC->APU_ADDR_CMD = 0;
+	SNEMULDS_IPC->APU_ADDR_CNT = SNEMULDS_IPC->APU_ADDR_ANS = SNEMULDS_IPC->APU_ADDR_CMD = SNEMULDS_IPC->APU_HOLD = 0;
 	screen_mode = 0;
 	update_spc_ports();
 	uninitializedEmu = false;
@@ -956,7 +956,7 @@ int main(int argc, char ** argv){
 				}
 
 				//snes init
-				SNEMULDS_IPC->APU_ADDR_CNT = SNEMULDS_IPC->APU_ADDR_ANS = SNEMULDS_IPC->APU_ADDR_CMD = 0;
+				SNEMULDS_IPC->APU_ADDR_CNT = SNEMULDS_IPC->APU_ADDR_ANS = SNEMULDS_IPC->APU_ADDR_CMD = SNEMULDS_IPC->APU_HOLD = 0;
 				update_spc_ports();
 				
 				// Clear "HDMA"

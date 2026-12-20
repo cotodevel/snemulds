@@ -915,6 +915,14 @@ void IO_setword(int addr, uint32 address, uint16 word){
 			SuperFX_write(address+1, word>>8);
 			return;
 		}
+		/* Two sound ports: both bytes have to reach the SPC at once. Uploads
+		   write index and data together, and with an interrupt between the two
+		   the SPC took the new index with the old data (todo/T029) */
+		if ((address & 0xFFFD) == 0x2140 && CFG.Sound_output && !CFG.SoundPortSync) {
+			APU_port_lines = APU_PORT_LINES;
+			*(volatile uint16 *)&SNEMULDS_IPC->PORT_SNES_TO_SPC[address & 2] = word;
+			return;
+		}
 		//START_PROFILE(IOREGS, 2);
 		PPU_port_write(address&0xFFFF,word&0xFF);
 		PPU_port_write((address+1)&0xFFFF,word>>8);

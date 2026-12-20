@@ -225,6 +225,17 @@ int initSNESEmpty(bool * firstTime, u32 inApuCacheSamples, bool inApuCacheSample
 	return 0;
 }
 
+/* The drawing takes up to 10 ms, during which the 65816 stands still. If it was
+   talking with the SPC, the SPC has to wait as well: it would go on and replace
+   an answer that the game has not read yet (Ultima VI, todo/T029). */
+static __attribute__((noinline)) void draw_frame(void)
+{
+	if (APU_port_lines)
+		SNEMULDS_IPC->APU_HOLD = 1;
+	draw_screen();
+	SNEMULDS_IPC->APU_HOLD = 0;
+}
+
 __attribute__((section(".itcm")))
 int go()
 {
@@ -238,7 +249,7 @@ int go()
     	{
 			/* sprites were taken at the end of the SNES V-blank */
 			PPU_deferred_draw = 1;
-			draw_screen();
+			draw_frame();
 			PPU_deferred_draw = 0;
 			GFX.need_update = 0;
     	}
@@ -281,6 +292,8 @@ int go()
  	/* HBLANK Starts here */
  
 	SNES.V_Count++;
+	if (APU_port_lines)
+		APU_port_lines--;
 	if (SNES.V_Count > (SNES.NTSC ? 261 : 311))
 	{
       SNES.V_Count = 0;
@@ -320,7 +333,7 @@ int go()
 //      memset(GFX.tiles_ry,8,4);
 /*      if (GFX.frame_d && (CFG.BG_Layer & 0x10))
         draw_sprites();*/
-      draw_screen();
+      draw_frame();
       PPU_scroll_flush();
       SNES.HDMA_line = 0;
       PPU_PORT[0x02] = GFX.Old_SpriteAddress;

@@ -40,6 +40,7 @@ struct sIPCSharedTGDSSpecific{
 	int APUSlowdown; 
 	char snesHeaderName[22];
 	volatile uint32	APU_CMD_DONE;	//number of the last stop or reset command done by the ARM7
+	volatile uint32	APU_HOLD;	//1: the SPC waits, the 65816 is stopped during a handshake (draw_frame, arm9 engine.c)
 };
 
 // Project Specific

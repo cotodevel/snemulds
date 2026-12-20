@@ -760,9 +760,13 @@ uint32	R213F(uint32 addr)
 {
       return (SNES.NTSC ? 0x01 : 0x11);
 }
+int	APU_port_lines;
+#define	APU_PORT_USED()	(APU_port_lines = APU_PORT_LINES)
+
 __attribute__((section(".itcm")))      
 uint32	R2140(uint32 addr)
 {
+	APU_PORT_USED();
 	return SNEMULDS_IPC->PORT_SPC_TO_SNES[0];      
 }
 
@@ -771,16 +775,19 @@ static int oldapupc;
 __attribute__((section(".itcm")))      
 uint32	R2141(uint32 addr)
 {
+	APU_PORT_USED();
 	return SNEMULDS_IPC->PORT_SPC_TO_SNES[1];       
 }
 __attribute__((section(".itcm")))      
 uint32	R2142(uint32 addr)
 {
+	APU_PORT_USED();
     return SNEMULDS_IPC->PORT_SPC_TO_SNES[2];      
 }
 __attribute__((section(".itcm")))
 uint32	R2143(uint32 addr)
 {     
+	APU_PORT_USED();
 	return SNEMULDS_IPC->PORT_SPC_TO_SNES[3];      
 }
 __attribute__((section(".itcm")))
@@ -1444,6 +1451,7 @@ void	pseudoSleep(int d)
 __attribute__((section(".itcm")))
 void	W2140(uint32 addr, uint32 value)
 {
+	APU_PORT_USED();
     if (CFG.Sound_output)
     {    
 		if (CFG.SoundPortSync & 0x10)
@@ -1467,6 +1475,7 @@ void	W2140(uint32 addr, uint32 value)
 __attribute__((section(".itcm")))
 void	W2141(uint32 addr, uint32 value)
 {
+	APU_PORT_USED();
     if (CFG.Sound_output)
     {
 		if (CFG.SoundPortSync & 0x20)
@@ -1502,6 +1511,7 @@ void	W2141(uint32 addr, uint32 value)
 //__attribute__((section(".itcm")))
 void	W2142(uint32 addr, uint32 value)
 {
+	APU_PORT_USED();
     if (CFG.Sound_output)
     {    
     	if (CFG.SoundPortSync & 0x40)
@@ -1526,6 +1536,7 @@ void	W2142(uint32 addr, uint32 value)
 //__attribute__((section(".itcm")))
 void	W2143(uint32 addr, uint32 value)
 {
+	APU_PORT_USED();
     if (CFG.Sound_output)
     {  
     	if (CFG.SoundPortSync & 0x80)
