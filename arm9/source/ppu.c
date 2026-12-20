@@ -2841,6 +2841,8 @@ static void Tilt_line(t_GFX_lineInfo *l, int y)
 		l->lBLEND = (l->lBLEND & ~(2 | (2<<8))) | ((l->lBLEND & (2 | (2<<8))) << 2);
 }
 
+static int PPU_hidden_lines;	/* since the last draw_screen() */
+
 void	PPU_line_render()
 {
 	int y;
@@ -2867,6 +2869,7 @@ void	PPU_line_render()
 	if (((PPU_PORT[0x00]&0x80)) || !(PPU_PORT[0x00]&0x0f)) // Line hidden
 	{
 		l->mode = -1;
+		PPU_hidden_lines = 1;
 		return;
 	}
 	GFX.was_not_blanked = 1;
@@ -2981,6 +2984,7 @@ void	PPU_line_render_scaled()
 	if (((PPU_PORT[0x00]&0x80)) || !(PPU_PORT[0x00]&0x0f)) // Line hidden
 	{
 		l->mode = -1;
+		PPU_hidden_lines = 1;
 		return;
 	}
 	GFX.was_not_blanked = 1;
@@ -3067,14 +3071,18 @@ void	PPU_line_render_scaled()
     }
 }
 
+static int PPU_waiting_brightness;	/* of the picture put off */
 int PPU_deferred_draw = 0;	/* draw_screen() called late, see below */
 
 void draw_screen()
 {
-	if (GFX.was_not_blanked == 0){
-		return; 
-	}
-    GFX.was_not_blanked = 0; 			
+	/* a drawing put off to the DS V-blank: the lines seen since belong to the
+	   next picture. If they are hidden, the waiting picture is gone */
+	if (GFX.was_not_blanked == 0 && (!PPU_deferred_draw || PPU_hidden_lines))
+		return;
+	if (!PPU_deferred_draw)
+		GFX.was_not_blanked = 0;
+	PPU_hidden_lines = 0;
     GFX.Blank_Screen = 0;   
     if (CFG.WaitVBlank == 2) {
     	IRQWait(1, IRQ_VBLANK);
@@ -3095,6 +3103,7 @@ void draw_screen()
     			GFX.Sprites_table_dirty = 0;
     		}
     		GFX.need_update = 1;
+    		PPU_waiting_brightness = GFX.brightness;
     		return;
     	}
 		else{
@@ -3103,7 +3112,7 @@ void draw_screen()
     }
    
 	//BRIGHTNESS = (2<<14) | ((0x0f - GFX.brightness));
-	REG_MASTER_BRIGHT = (2<<14) | ((0x0f - GFX.brightness)<<1);
+	REG_MASTER_BRIGHT = (2<<14) | ((0x0f - (PPU_deferred_draw ? PPU_waiting_brightness : GFX.brightness))<<1);
       
     if (GFX.tiles_dirty)
 	{
