@@ -228,7 +228,42 @@ int	PPU_fastDMA_2118_1(int offs, int bank, int len)
 			   invalidates the converted tiles and maps: games often send
 			   the same map again every frame. */
 			uint8 *dst = SNESC.VRAM+((PPU_PORT[0x16]<<1)&0xFFFF);
-			for (i = 0; i < len; i += 16)
+			i = 0;
+			if ((((uint32)dst | (uint32)ptr) & 3) == 0)
+			{
+				/* aligned: 16 bytes as 4 words (the libc memcmp reads
+				   bytes, 3 % of the time in the Star Fox intro) */
+				for (; i + 16 <= len; i += 16)
+				{
+					uint32 *d = (uint32 *)(dst+i), *s = (uint32 *)(ptr+i);
+					if ((d[0] ^ s[0]) | (d[1] ^ s[1]) | (d[2] ^ s[2]) | (d[3] ^ s[3]))
+					{
+						check_tile();
+						d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
+					}
+					PPU_PORT[0x16] += 8;
+				}
+			}
+			else if ((((uint32)dst | (uint32)ptr) & 1) == 0)
+			{
+				/* source only 2-byte aligned: halfwords */
+				for (; i + 16 <= len; i += 16)
+				{
+					uint16 *d = (uint16 *)(dst+i), *s = (uint16 *)(ptr+i);
+					int k;
+					for (k = 0; k < 8; k++)
+						if (d[k] != s[k])
+							break;
+					if (k < 8)
+					{
+						check_tile();
+						for (; k < 8; k++)
+							d[k] = s[k];
+					}
+					PPU_PORT[0x16] += 8;
+				}
+			}
+			for (; i < len; i += 16)
 			{
 				int n = (len - i < 16) ? len - i : 16;
 				if (memcmp(dst+i, ptr+i, n) != 0)
