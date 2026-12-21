@@ -23,6 +23,7 @@ USA
 #include "nds_cp15_misc.h"
 #include "posixHandleTGDS.h"
 #include "linkerTGDS.h"
+#include "utilsTGDS.h"
 
 void enterMPUConfig(){
 	asm("mov	r0, #0x1f");   //sys mode
@@ -61,7 +62,19 @@ void setSnemulDSSpecial0xFFFF0000MPUSettings(){
 	
 	mpuSetting[VECTORS_0xFFFF0000_MPU].DCacheAvailabilityForRegions = 0b10000100;	//DTCM & ITCM caches are enabled for region 2 & 7 to give speedup
 	mpuSetting[VECTORS_0xFFFF0000_MPU].ICacheAvailabilityForRegions = 0b10000100;
-	
+
+	/* TWL mode: the SNES WRAM (SNES_RAM_ADDRESS, 128 KB at 0x02FC0000) in the data cache.
+	   Region 6 had the same settings as region 0 (read/write, write buffer, no cache), so the
+	   rest of 0x02400000-0x02FFFFFF does not change: the words shared with the ARM7
+	   (0x027FFFE8...) stay out of the cache. Only the ARM9 touches the WRAM; save states
+	   flush it before writing it to the SD card (snapshot.c). Not in NTR mode, where
+	   0x02FC0000 is a mirror of 0x023C0000, already cached through region 7. */
+	if (__dsimode == true)
+	{
+		mpuSetting[VECTORS_0xFFFF0000_MPU].inst_regionSetting[6].regionsettings = (uint32)( PAGE_128K | 0x02FC0000 | 1);
+		mpuSetting[VECTORS_0xFFFF0000_MPU].DCacheAvailabilityForRegions = 0b11000100;
+	}
+
 	mpuSetting[VECTORS_0xFFFF0000_MPU].ITCMAccessForRegions = 0x33333333;
 	mpuSetting[VECTORS_0xFFFF0000_MPU].DTCMAccessForRegions = 0x33333333;
 	
