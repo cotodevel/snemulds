@@ -1,0 +1,6 @@
+# Boot test: power-on, no input
+rom 0:/snes/CHRONO.SMC
+300 shot s300
+600 shot s600
+900 shot s900
+901 end

@@ -35,6 +35,12 @@ struct Timer {
     uint32 count;
 };
 
+// Set by the SPC writes to $F4-$F7, see ApuRun. apumem.S uses these offsets.
+struct ApuPortGuard {
+	uint32 active;
+	int    cycles;		// to add to the cycle counter when the guard ends
+};
+
 #endif
 
 #ifdef __cplusplus
@@ -43,6 +49,9 @@ extern "C" {
 
 extern int APUSlowdownARM7;
 extern void ApuExecute(uint32 cycles);
+extern void ApuRun(uint32 cycles);
+
+extern volatile struct ApuPortGuard apuPortGuard;
 extern uint8 *APU_MEM;
 extern uint8 APU_EXTRA_MEM[64];
 extern uint32 APU_SP;
@@ -57,6 +66,7 @@ extern uint8 MakeRawPSWFromState(uint32 state[16]);
 extern void SetStateFromRawPSW(uint32 state[16], uint8 psw);
 extern void ApuReset(u32 inApuCacheSamples, bool inApuCacheSamplesTWLMode, u32 * inSavedROMForAPUCache);
 extern void ApuPrepareStateAfterReload();
+extern void ApuCopyState(uint8 *buffer, bool load);
 extern void ApuUpdateTimers(uint32 cycles); //pocketspcv0.9 only
 extern void ApuWriteControlByte(uint8 byte);
 extern uint32 ApuReadCounter(uint32 address); //pocketspcv0.9 only

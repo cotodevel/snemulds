@@ -110,6 +110,7 @@ export DIRS_ARM9_HEADER = data/	\
 			source/gui/gui_draw/	\
 			source/TGDSMemoryAllocator/	\
 			../common/	\
+			../superfx/	\
 			build/	\
 			../$(PosIndCodeDIR_FILENAME)/$(DIR_ARM9)/include/
 			

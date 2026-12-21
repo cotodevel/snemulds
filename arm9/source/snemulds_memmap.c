@@ -40,6 +40,7 @@
 #ifdef ARM9
 #include "core.h"
 #include "c4.h"
+#include "superfx_glue.h"
 #include "ipcfifoTGDSUser.h"
 #include "utilsTGDS.h"
 #endif
@@ -298,6 +299,8 @@ void InitLoROMMap(int mode)
 	}
 
 	MapRAM();
+	if (CFG.SuperFX)
+		SuperFX_map();
 	FixMap();
 	WriteProtectROM();
 }
@@ -748,6 +751,8 @@ uint8 IO_getbyte(int addr, uint32 address){
 	switch ((int)addr)
 	{
 	case MAP_PPU:{
+		if (SUPERFX_IO(address))
+			return SuperFX_read(address);
 		//START_PROFILE(IOREGS, 2);
 		result= PPU_port_read(address&0xFFFF);
 		//END_PROFILE(IOREGS, 2);
@@ -782,6 +787,12 @@ uint8 IO_getbyte(int addr, uint32 address){
 								((address&0xf0000)>>3))&SNESC.SRAMMask));
 	}
 	break;
+	case MAP_NONE:
+		/* INC, ASL, TSB... use the write map, where the ROM is MAP_NONE:
+		   they still have to read the ROM byte */
+		if ((u32)MAP[(address>>13)&0x7FF] != (u32)MAP_NONE)
+			return mem_getbyte(address&0xFFFF, address>>16);
+		return 0;
 	default:
 		return 0;
 	}
@@ -793,6 +804,10 @@ void IO_setbyte(int addr, uint32 address, uint8 byte){
 	switch ((int)addr)
 	{
 	case MAP_PPU:{
+		if (SUPERFX_IO(address)) {
+			SuperFX_write(address, byte);
+			return;
+		}
 		//START_PROFILE(IOREGS, 2);
 		PPU_port_write(address&0xFFFF,byte);
 		//END_PROFILE(IOREGS, 2);
@@ -841,6 +856,8 @@ uint16 IO_getword(int addr, uint32 address)
 	switch ((int)addr)
 	{
 	case MAP_PPU:{
+		if (SUPERFX_IO(address))
+			return SuperFX_read(address) | (SuperFX_read(address+1) << 8);
 		//START_PROFILE(IOREGS, 2);
 		result= PPU_port_read(address&0xFFFF)+
 			(PPU_port_read((address+1)&0xFFFF)<<8);
@@ -878,6 +895,10 @@ uint16 IO_getword(int addr, uint32 address)
 		result |= SNESC.SRAM[(address+1)&SNESC.SRAMMask]<<8;
 		return result;
 	}break;
+	case MAP_NONE:
+		if ((u32)MAP[(address>>13)&0x7FF] != (u32)MAP_NONE)	/* see IO_getbyte() */
+			return mem_getword(address&0xFFFF, address>>16);
+		return 0;
 	default:
 		return 0;
 	}
@@ -889,6 +910,20 @@ void IO_setword(int addr, uint32 address, uint16 word){
 	switch ((int)addr)
 	{
 	case MAP_PPU:{
+		if (SUPERFX_IO(address)) {
+			SuperFX_write(address, word&0xFF);
+			SuperFX_write(address+1, word>>8);
+			return;
+		}
+		/* Two sound ports: both bytes have to reach the SPC at once. Uploads
+		   write index and data together, and with an interrupt between the two
+		   the SPC took the new index with the old data */
+		if ((address & 0xFFFD) == 0x2140 && CFG.Sound_output && !CFG.SoundPortSync) {
+			APU_port_lines = APU_PORT_LINES;
+			APU_wait_guard();
+			*(volatile uint16 *)&SNEMULDS_IPC->PORT_SNES_TO_SPC[address & 2] = word;
+			return;
+		}
 		//START_PROFILE(IOREGS, 2);
 		PPU_port_write(address&0xFFFF,word&0xFF);
 		PPU_port_write((address+1)&0xFFFF,word>>8);

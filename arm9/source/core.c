@@ -32,6 +32,7 @@ GNU General Public License for more details.
 #include "conf.h"
 #include "core.h"
 #include "main.h"
+#include "autotest.h"
 
 int	SPC700_emu;
 
@@ -303,7 +304,18 @@ void DMA_transfert(uchar port)
   	  if (SNES.V_Count < GFX.ScreenHeight && 
   	  	  SNES.V_Count+(DMA_len / NB_CYCLES) >= GFX.ScreenHeight)
   	  	SNES.DelayedNMI = 1;
-	  SNES.V_Count += (DMA_len / NB_CYCLES);
+	  {
+	  	  /* A DMA that runs past the end of the frame must not jump over its
+	  	     last line: go() restarts the HDMA tables and draws the screen
+	  	     there, after the NMI. Star Fox sends 10 KB from line 207. */
+	  	  uint	last = (SNES.NTSC ? 261 : 311);
+	  	  uint	line = SNES.V_Count + (DMA_len / NB_CYCLES);
+
+	  	  last -= SNES.DelayedNMI ? 2 : 1;
+	  	  if (SNES.V_Count <= last && line > last)
+	  	  	line = last;
+	  	  SNES.V_Count = line;
+	  }
 	   
   }  
 
@@ -332,6 +344,10 @@ void DMA_transfert(uchar port)
       }
     }
   } else {
+#ifdef SNEMULDS_AUTOTEST
+    if ((DMA_bank == 0x7E || DMA_bank < 0x40) && DMA_address < 0x100)
+      autotest_log("WATCH DMA%d B->A $%02X:%04X len %u from $%04X", port, DMA_bank, DMA_address, DMA_len, PPU_port);
+#endif
     for (tmp = 0;tmp<DMA_len;tmp++) {
       switch (DMA_info & 7) {
         case 0x00 :
@@ -617,7 +633,6 @@ uint32	R2121(uint32 addr)
       return (PPU_PORT[0x21]>>1);
 }      
 /* 2134 - 2136 */
-__attribute__((section(".itcm")))
 uint32	R213X(uint32 addr) 
 {
       if (SNES.PPU_NeedMultiply) {
@@ -667,7 +682,6 @@ uint32	R2138(uint32 addr)
       }
       return PPU_PORT[0x38];
 }
-__attribute__((section(".itcm")))
 uint32	R2139(uint32 addr) 
 {
          if (PPU_PORT[0x15]&0x80) {
@@ -692,7 +706,6 @@ uint32	R2139(uint32 addr)
            return result;         
          }
 }
-__attribute__((section(".itcm")))
 uint32	R213A(uint32 addr) 
 {
          if ((PPU_PORT[0x15]&0x80) == 0) {
@@ -718,7 +731,6 @@ uint32	R213A(uint32 addr)
            return result;
          }
 }
-__attribute__((section(".itcm")))         
 uint32	R213B(uint32 addr) 
 {
          if (PPU_PORT[0x21] == 0x200) PPU_PORT[0x21]=0;
@@ -748,9 +760,23 @@ uint32	R213F(uint32 addr)
 {
       return (SNES.NTSC ? 0x01 : 0x11);
 }
+int	APU_port_lines;
+#define	APU_PORT_USED()	(APU_port_lines = APU_PORT_LINES)
+
+/* Before each write of a port: the SPC may have acknowledged a byte without
+   having read it yet, see ApuRun() in arm7 apu.c. About 10 us at most; the limit
+   is only there to never hang. */
+__attribute__((noinline)) void	APU_wait_guard(void)
+{
+	int i;
+
+	for (i = 0; i < 1000 && SNEMULDS_IPC->APU_GUARD; i++) ;
+}
+
 __attribute__((section(".itcm")))      
 uint32	R2140(uint32 addr)
 {
+	APU_PORT_USED();
 	return SNEMULDS_IPC->PORT_SPC_TO_SNES[0];      
 }
 
@@ -759,16 +785,19 @@ static int oldapupc;
 __attribute__((section(".itcm")))      
 uint32	R2141(uint32 addr)
 {
+	APU_PORT_USED();
 	return SNEMULDS_IPC->PORT_SPC_TO_SNES[1];       
 }
 __attribute__((section(".itcm")))      
 uint32	R2142(uint32 addr)
 {
+	APU_PORT_USED();
     return SNEMULDS_IPC->PORT_SPC_TO_SNES[2];      
 }
 __attribute__((section(".itcm")))
 uint32	R2143(uint32 addr)
 {     
+	APU_PORT_USED();
 	return SNEMULDS_IPC->PORT_SPC_TO_SNES[3];      
 }
 __attribute__((section(".itcm")))
@@ -855,7 +884,7 @@ void	W2104(uint32 addr, uint32 value)
              if (GFX.spr_info_ext[(PPU_PORT[0x02]<<1)+1-0x200] != value)
                {
                  GFX.spr_info_ext[(PPU_PORT[0x02]<<1)+1-0x200] = value;
-                 GFX.Sprites_table_dirty = 1;
+                 GFX.Sprites_table_dirty = 1; AT_NOTE_OAM();
                }
              PPU_PORT[0x02]++;
              if (PPU_PORT[0x02] == 0x110)
@@ -865,7 +894,7 @@ void	W2104(uint32 addr, uint32 value)
              if (GFX.spr_info_ext[(PPU_PORT[0x02]<<1)-0x200] != value)
                {
                  GFX.spr_info_ext[(PPU_PORT[0x02]<<1)-0x200] = value;
-                 GFX.Sprites_table_dirty = 1;
+                 GFX.Sprites_table_dirty = 1; AT_NOTE_OAM();
                }
              GFX.OAM_upper_byte = 1;
            }
@@ -874,7 +903,7 @@ void	W2104(uint32 addr, uint32 value)
              if (((uchar *)GFX.spr_info)[(PPU_PORT[0x02]<<1)+1] != value)
                {
                  ((uchar *)GFX.spr_info)[(PPU_PORT[0x02]<<1)+1] = value;
-                 GFX.Sprites_table_dirty = 1;
+                 GFX.Sprites_table_dirty = 1; AT_NOTE_OAM();
                }
              PPU_PORT[0x02]++;
              GFX.OAM_upper_byte = 0;
@@ -882,7 +911,7 @@ void	W2104(uint32 addr, uint32 value)
              if (((uchar *)GFX.spr_info)[(PPU_PORT[0x02]<<1)] != value)
                {
                  ((uchar *)GFX.spr_info)[(PPU_PORT[0x02]<<1)] = value;
-                 GFX.Sprites_table_dirty = 1;
+                 GFX.Sprites_table_dirty = 1; AT_NOTE_OAM();
                }
              GFX.OAM_upper_byte = 1;
            }
@@ -900,6 +929,7 @@ void	W2105(uint32 addr, uint32 value)
 	PPU_add_tile_address(0); 
 	PPU_add_tile_address(1);
 	PPU_add_tile_address(2);
+	PPU_add_tile_address(3);
 }
 
 //SNES Mosaic register
@@ -998,83 +1028,77 @@ void	W210C(uint32 addr, uint32 value)
     }
 	PPU_PORT[0x0C] = value;    	  
 }
+/* $210D-$2114, scroll registers: written twice, low byte then high byte. All
+   of them share the same latch, which holds the last byte written to any of
+   them. Star Fox counts on it: one write of $E0 to $2111 then one of 0 to
+   $2112 give a BG3 vertical scroll of $E0.
+   After the first write the register of a SNES holds the low byte in its upper
+   half. Games write in the H-blank, so this is never seen; here a line can be
+   drawn between the two writes (Chrono Trigger, name screen: black lines). The
+   register keeps its old value until the second write. A write that was alone
+   counts when another scroll register is written, or at the end of the frame. */
+static int		ScrollPort;			/* waits for its second write, 0: none */
+static uint32	ScrollAlone;		/* its value if there is no second write */
+
+__attribute__((section(".itcm")))
+void	PPU_scroll_flush(void)
+{
+	if (ScrollPort)
+		PPU_PORT[ScrollPort] = ScrollAlone;
+	ScrollPort = 0;
+}
+
+__attribute__((section(".itcm")))
+static void	scroll_write(int port, uint32 value)
+{
+	if (port == ScrollPort)
+	{
+		PPU_PORT[port] = (value << 8) | (uint8)(ScrollAlone >> 8);
+		ScrollPort = 0;
+	}
+	else
+	{
+		PPU_scroll_flush();
+		ScrollPort = port;
+		if (port & 1)	/* horizontal */
+			ScrollAlone = (value << 8) | (GFX.BG_scroll_latch & ~7) | ((PPU_PORT[port] >> 8) & 7);
+		else
+			ScrollAlone = (value << 8) | GFX.BG_scroll_latch;
+	}
+	GFX.BG_scroll_latch = value;
+}
+
 __attribute__((section(".itcm")))
 void	W210D(uint32 addr, uint32 value) {
-     if ((GFX.BG_scroll_reg&0x01)==0) {
-       GFX.old_scrollx[0] = PPU_PORT[0x0D];
-       PPU_PORT[0x0D] = value; GFX.BG_scroll_reg |= 0x01;
-     } else {
-       PPU_PORT[0x0D] += (value<<8); GFX.BG_scroll_reg &= ~0x01;
-//           update_scrollx(0);
-     }
+	scroll_write(0x0D, value);
 }
-__attribute__((section(".itcm")))         
+__attribute__((section(".itcm")))
 void	W210E(uint32 addr, uint32 value) {
-         if ((GFX.BG_scroll_reg&0x02)==0) {
-           GFX.old_scrolly[0] = PPU_PORT[0x0E];
-           PPU_PORT[0x0E] = value; GFX.BG_scroll_reg |= 0x02;
-         } else {
-           PPU_PORT[0x0E] += (value<<8); GFX.BG_scroll_reg &= ~0x02;
-//           update_scrolly(0);
-         }
+	scroll_write(0x0E, value);
 }
-__attribute__((section(".itcm")))         
+__attribute__((section(".itcm")))
 void	W210F(uint32 addr, uint32 value) {
-         if ((GFX.BG_scroll_reg&0x04)==0) {
-           GFX.old_scrollx[1] = PPU_PORT[0x0F];
-           PPU_PORT[0x0F] = value; GFX.BG_scroll_reg |= 0x04;
-         } else {
-           PPU_PORT[0x0F] += (value<<8); GFX.BG_scroll_reg &= ~0x04;
-  //         update_scrollx(1);
-     }
+	scroll_write(0x0F, value);
 }
 __attribute__((section(".itcm")))
 void	W2110(uint32 addr, uint32 value) {
-     if ((GFX.BG_scroll_reg&0x08)==0) {
-       GFX.old_scrolly[1] = PPU_PORT[0x10];
-       PPU_PORT[0x10] = value; GFX.BG_scroll_reg |= 0x08;
-     } else {
-       PPU_PORT[0x10] += (value<<8); GFX.BG_scroll_reg &= ~0x08;
-//           update_scrolly(1);
-     }
+	scroll_write(0x10, value);
 }
-__attribute__((section(".itcm")))     
+__attribute__((section(".itcm")))
 void	W2111(uint32 addr, uint32 value) {
-     if ((GFX.BG_scroll_reg&0x10)==0) {
-       GFX.old_scrollx[2] = PPU_PORT[0x11];
-       PPU_PORT[0x11] = value; GFX.BG_scroll_reg |= 0x10;
-     } else {
-       PPU_PORT[0x11] += (value<<8); GFX.BG_scroll_reg &= ~0x10;
-//           update_scrollx(2);
-     }
-} 
-__attribute__((section(".itcm")))    
-void	W2112(uint32 addr, uint32 value) {
-     if ((GFX.BG_scroll_reg&0x20)==0) {
-       GFX.old_scrolly[2] = PPU_PORT[0x12];
-       PPU_PORT[0x12] = value; GFX.BG_scroll_reg |= 0x20;
-     } else {
-       PPU_PORT[0x12] += (value<<8); GFX.BG_scroll_reg &= ~0x20;
-//           update_scrolly(2);
-     }
+	scroll_write(0x11, value);
 }
-__attribute__((section(".itcm")))     
+__attribute__((section(".itcm")))
+void	W2112(uint32 addr, uint32 value) {
+	scroll_write(0x12, value);
+}
+__attribute__((section(".itcm")))
 void	W2113(uint32 addr, uint32 value) {
-     if ((GFX.BG_scroll_reg&0x40)==0) {
-       PPU_PORT[0x13] = value; GFX.BG_scroll_reg |= 0x40;
-     } else {
-       PPU_PORT[0x13] += (value<<8); GFX.BG_scroll_reg &= ~0x40;
-     } 
-//         GFX.tiles_ry[3] = 8; return;
+	scroll_write(0x13, value);
 }
 __attribute__((section(".itcm")))
 void	W2114(uint32 addr, uint32 value) {
-     if ((GFX.BG_scroll_reg&0x80)==0) {
-       PPU_PORT[0x14] = value; GFX.BG_scroll_reg |= 0x80;
-     } else {
-       PPU_PORT[0x14] += (value<<8); GFX.BG_scroll_reg &= ~0x80;
-     } 
-//         GFX.tiles_ry[3] = 8; return;
+	scroll_write(0x14, value);
 }
 __attribute__((section(".itcm")))
 void	W2115(uint32 addr, uint32 value) 
@@ -1227,6 +1251,8 @@ void	W2122(uint32 addr, uint32 value)
 //Window Registers:
 //SNES Window 1 == GBA Window 0
 //SNES Window 2 == GBA Window 1
+//WIN0H/WIN1H cannot be read back (write-only): their two halves are kept here.
+static uint8 win_x1[2], win_x2[2];
 
 //2126h - WH0 - Window 1 Left Position (X1) (W)
 #if (defined(__GNUC__) && !defined(__clang__))
@@ -1245,8 +1271,8 @@ void	W2126(uint32 addr, u32 val)
   //0-7   X2, Rightmost coordinate of window, plus 1
   //8-15  X1, Leftmost coordinate of window
   vu16 * WIN0H_ = (vu16 *)0x4000040;
-  vu16 regs = (*WIN0H_) & 0xFF; //Preserve X2
-  *WIN0H_ = (regs | (WH0 << 8));
+  win_x1[0] = WH0; //WIN0H is write-only: X2 is kept in win_x2
+  *WIN0H_ = (win_x2[0] | (WH0 << 8));
 }
 
 //2127h - WH1 - Window 1 Right Position (X2) (W)
@@ -1266,8 +1292,8 @@ void	W2127(uint32 addr, u32 val)
   //0-7   X2, Rightmost coordinate of window, plus 1
   //8-15  X1, Leftmost coordinate of window
   vu16 * WIN0H_ = (vu16 *)0x4000040;
-  vu16 regs = (*WIN0H_) & 0xFF00; //Preserve X1
-  *WIN0H_ = (regs | WH1);
+  win_x2[0] = WH1; //WIN0H is write-only: X1 is kept in win_x1
+  *WIN0H_ = ((win_x1[0] << 8) | WH1);
 }
 
 //2128h - WH2 - Window 2 Left Position (X1) (W)
@@ -1287,8 +1313,8 @@ void	W2128(uint32 addr, u32 val)
   //0-7   X2, Rightmost coordinate of window, plus 1
   //8-15  X1, Leftmost coordinate of window
   vu16 * WIN1H_ = (vu16 *)0x4000042;
-  vu16 regs = (*WIN1H_) & 0xFF; //Preserve X2
-  *WIN1H_ = (regs | (WH2 << 8));
+  win_x1[1] = WH2; //WIN1H is write-only: X2 is kept in win_x2
+  *WIN1H_ = (win_x2[1] | (WH2 << 8));
 }
 
 //2129h - WH3 - Window 2 Right Position (X2) (W)
@@ -1308,8 +1334,8 @@ void	W2129(uint32 addr, u32 val)
   //0-7   X2, Rightmost coordinate of window, plus 1
   //8-15  X1, Leftmost coordinate of window
   vu16 * WIN1H_ = (vu16 *)0x4000042;
-  vu16 regs = (*WIN1H_) & 0xFF00; //Preserve X1
-  *WIN1H_ = (regs | WH3);
+  win_x2[1] = WH3; //WIN1H is write-only: X1 is kept in win_x1
+  *WIN1H_ = ((win_x1[1] << 8) | WH3);
 }
 
 //2123h - W12SEL - Window BG1/BG2 Mask Settings (W)
@@ -1435,8 +1461,10 @@ void	pseudoSleep(int d)
 __attribute__((section(".itcm")))
 void	W2140(uint32 addr, uint32 value)
 {
+	APU_PORT_USED();
     if (CFG.Sound_output)
     {    
+		APU_wait_guard();
 		if (CFG.SoundPortSync & 0x10)
     		pseudoSleep(SYNC_TIME);
 		if (CFG.SoundPortSync & 1)
@@ -1458,8 +1486,10 @@ void	W2140(uint32 addr, uint32 value)
 __attribute__((section(".itcm")))
 void	W2141(uint32 addr, uint32 value)
 {
+	APU_PORT_USED();
     if (CFG.Sound_output)
     {
+		APU_wait_guard();
 		if (CFG.SoundPortSync & 0x20)
     		pseudoSleep(SYNC_TIME);
 		if (CFG.SoundPortSync & 2)
@@ -1493,8 +1523,10 @@ void	W2141(uint32 addr, uint32 value)
 //__attribute__((section(".itcm")))
 void	W2142(uint32 addr, uint32 value)
 {
+	APU_PORT_USED();
     if (CFG.Sound_output)
     {    
+		APU_wait_guard();
     	if (CFG.SoundPortSync & 0x40)
     		pseudoSleep(SYNC_TIME);    	
 		if (CFG.SoundPortSync & 4)
@@ -1517,8 +1549,10 @@ void	W2142(uint32 addr, uint32 value)
 //__attribute__((section(".itcm")))
 void	W2143(uint32 addr, uint32 value)
 {
+	APU_PORT_USED();
     if (CFG.Sound_output)
     {  
+		APU_wait_guard();
     	if (CFG.SoundPortSync & 0x80)
     		pseudoSleep(SYNC_TIME);    	
 		if (CFG.SoundPortSync & 8)
@@ -1541,6 +1575,11 @@ void	W2143(uint32 addr, uint32 value)
 __attribute__((section(".itcm")))
 void	W2180(uint32 addr, uint32 value)
 {
+#ifdef SNEMULDS_AUTOTEST
+      /* who writes WRAM $0060-$0077? (Yoshi's Island sound queue) */
+      if (PPU_PORT[0x82] == 0 && (PPU_PORT[0x83]&1) == 0 && PPU_PORT[0x81] >= 0x60 && PPU_PORT[0x81] < 0x78)
+        autotest_log("WATCH W2180 $%02X = %02X line %d", PPU_PORT[0x81], value, SNES.V_Count);
+#endif
       SNESC.RAM[PPU_PORT[0x81]+(PPU_PORT[0x82]<<8)+((PPU_PORT[0x83]&1)<<16)] = value;
       PPU_PORT[0x81] = (PPU_PORT[0x81]+1)&0xff;
       if (!PPU_PORT[0x81]) {
@@ -1549,43 +1588,31 @@ void	W2180(uint32 addr, uint32 value)
       }
 }
 
+/* Both bytes at once (HDMA). The latch is left alone: the HDMA may come here
+   between two writes of the game, which avoids it on a SNES. */
 void	WW210D(uint32 addr, uint32 value) {
-   GFX.old_scrollx[0] = PPU_PORT[0x0D];
-   PPU_PORT[0x0D] = value;
-//           update_scrollx(0);
+	PPU_PORT[0x0D] = value;
 }         
 void	WW210E(uint32 addr, uint32 value) {
-   GFX.old_scrolly[0] = PPU_PORT[0x0E];
-   PPU_PORT[0x0E] = value;
-//           update_scrolly(0);
+	PPU_PORT[0x0E] = value;
 }         
 void	WW210F(uint32 addr, uint32 value) {
-   GFX.old_scrollx[1] = PPU_PORT[0x0F];
-   PPU_PORT[0x0F] = value;
-//         update_scrollx(1);
+	PPU_PORT[0x0F] = value;
 }
 void	WW2110(uint32 addr, uint32 value) {
-   GFX.old_scrolly[1] = PPU_PORT[0x10];
-   PPU_PORT[0x10] = value;
-//           update_scrolly(1);
+	PPU_PORT[0x10] = value;
 }     
 void	WW2111(uint32 addr, uint32 value) {
-   GFX.old_scrollx[2] = PPU_PORT[0x11];
-   PPU_PORT[0x11] = value;
-//           update_scrollx(2);
+	PPU_PORT[0x11] = value;
 }     
 void	WW2112(uint32 addr, uint32 value) {
-   GFX.old_scrolly[2] = PPU_PORT[0x12];
-   PPU_PORT[0x12] = value;
-//           update_scrolly(2);
+	PPU_PORT[0x12] = value;
 }     
 void	WW2113(uint32 addr, uint32 value) {
-    PPU_PORT[0x13] = value;
-//         GFX.tiles_ry[3] = 8; return;
+	PPU_PORT[0x13] = value;
 }
 void	WW2114(uint32 addr, uint32 value) {
 	PPU_PORT[0x14] = value;
-//         GFX.tiles_ry[3] = 8; return;
 }
 void	WW2122(uint32 addr, uint32 value) {
      if (PPU_PORT[0x21] == 0x200) PPU_PORT[0x21]=0;
@@ -2015,6 +2042,14 @@ __attribute__((section(".itcm")))
 void	update_joypads()
 {
   int joypad = get_joypad();
+#ifdef SNEMULDS_AUTOTEST
+  if (APU_port_lines)		/* the log takes time: as draw_frame() */
+    SNEMULDS_IPC->APU_HOLD = 1;
+  autotest_frame();
+  SNEMULDS_IPC->APU_HOLD = 0;
+  joypad |= autotest_keys();
+  autotest_input(joypad);
+#endif
   SNES.joypads[0] = joypad;
   SNES.joypads[0] |= 0x80000000;
   if (CFG.mouse)
@@ -2097,5 +2132,31 @@ void GoIRQ()
   
   DMA_PORT[0x11] = 0x80;
 //  if (CFG.CPU_log) fprintf(SNES.flog, "--> IRQ\n");
+}
+
+/* IRQ line held by the GSU (Super FX): same as GoIRQ() but does not touch
+   TIMEUP ($4211). Returns 1 when the CPU took the interrupt. */
+int GoIRQ_GSU()
+{
+  int taken = 0;
+
+  CPU_pack();
+
+  if (CPU.WAI_state) {
+    CPU.WAI_state = 0; CPU.PC++;
+  };
+
+  if (!(CPU.P&P_I)) {
+    pushb(CPU.PB);
+    pushw(CPU.PC);
+    pushb(CPU.P);
+    CPU.PC = CPU.IRQ;
+    CPU.PB = 0;
+    CPU.P |= P_I;
+    CPU.P &= ~P_D;
+    taken = 1;
+  }
+  CPU.unpacked = 0; // ASM registers to update
+  return taken;
 }
 

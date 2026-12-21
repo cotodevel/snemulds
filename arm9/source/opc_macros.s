@@ -144,19 +144,18 @@ GNU General Public License for more details.
 .endm
 
 .macro TranslateAddress reload=1
-    @ldr     r2, =MemoryMap          @ 1 cycles
     .ifeq   \reload-1
         ldr     SnesMemMap, =MemoryMap
     .endif
-     .ifeq   iWrite-1
-        ldr     SnesMemMap, =MemoryWriteMap
-    .endif   
     mov     r1, r0, lsr #13         @ 1 cycles
-    ldr     r2, [SnesMemMap, r1, lsl #2]    @ 6 cycles
-    add     r0, r0, r2              @ 1 cycles
     .ifeq   iWrite-1
-        ldr     SnesMemMap, =MemoryMap
-    .endif    
+        @ the write map follows the read map: ROM is MAP_NONE there
+        add     r2, SnesMemMap, #(MemoryWriteMap-MemoryMap)
+        ldr     r2, [r2, r1, lsl #2]
+    .else
+        ldr     r2, [SnesMemMap, r1, lsl #2]    @ 6 cycles
+    .endif
+    add     r0, r0, r2              @ 1 cycles
 .endm
 
 /*
@@ -776,11 +775,20 @@ GNU General Public License for more details.
 @=========================================================================
 @ Used by the opcodes to specify addressing mode and translate the 
 @ SNES addresss to a GBA address.
+@   write: 1 for the opcodes that write to the address. They must use the
+@          write map, else a program can change its own ROM.
 @=========================================================================
-.macro  Translate addrMode, pcinc=0, cycles=0, startExecute=1
+.macro  Translate addrMode, pcinc=0, cycles=0, startExecute=1, write=0
     .ifnc \addrMode, None
     .ifnc \addrMode, NonePC
         \addrMode
+
+        @ after the addressing mode: the indirect ones read a pointer first
+        .ifeq \write-1
+            SetWrite
+        .else
+            SetRead
+        .endif
 
 @		TranslateAddress    0            
   
@@ -2324,6 +2332,17 @@ SBCD_m1:
     AddPC   0, \cycles
 .endm
 
+@ Conditional branches: a short loop backwards (4 to 8 bytes) may be a wait loop, see
+@ WaitLoopCheck (opcodes2.s). r1 = displacement, flags = result of the test.
+.macro CheckWaitLoop taken, nottaken
+    add\taken   r0, r1, #8
+    mov\nottaken   r0, #8
+    cmp     r0, #4
+    adrls   r2, 9f
+    bls     WaitLoopCheck
+9:
+.endm
+
 .macro OpBR bitToTest, set, pcinc, cycles
     ldrsb   r1, [SnesPC], #-1
     
@@ -2333,9 +2352,11 @@ SBCD_m1:
         movs    r0, SnesNZ, lsl #16
         .ifeq \set-1
             addeq     SnesPC, SnesPC, r1
+            CheckWaitLoop eq, ne
             CheckWaitAddress
         .else
             addne     SnesPC, SnesPC, r1
+            CheckWaitLoop ne, eq
             CheckWaitAddress
         .endif
     .endif
@@ -2343,9 +2364,11 @@ SBCD_m1:
         tsts    SnesNZ, #SnesFlagN
         .ifeq \set-1
             addne     SnesPC, SnesPC, r1
+            CheckWaitLoop ne, eq
             CheckWaitAddress
         .else
             addeq     SnesPC, SnesPC, r1
+            CheckWaitLoop eq, ne
             CheckWaitAddress
         .endif
     .endif
@@ -2353,9 +2376,11 @@ SBCD_m1:
         tsts    SnesCV, #SnesFlagC
         .ifeq \set-1
             addne     SnesPC, SnesPC, r1
+            CheckWaitLoop ne, eq
             CheckWaitAddress
         .else
             addeq     SnesPC, SnesPC, r1
+            CheckWaitLoop eq, ne
             CheckWaitAddress
         .endif
     .endif
