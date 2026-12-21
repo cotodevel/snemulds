@@ -1271,88 +1271,48 @@ void	W2122(uint32 addr, uint32 value)
 //WIN0H/WIN1H cannot be read back (write-only): their two halves are kept here.
 static uint8 win_x1[2], win_x2[2];
 
-//2126h - WH0 - Window 1 Left Position (X1) (W)
-#if (defined(__GNUC__) && !defined(__clang__))
-__attribute__((optimize("O0")))
-#endif
+/* $2126-$2129: window positions. Star Fox writes them on every line through
+   HDMA: plain code, the old optimize("O0") versions cost 2 % of the ARM9 time
+   in its intro. A value already there is not written again. */
+static inline void win_h(int w, vu16 *reg)
+{
+  *reg = (win_x1[w] << 8) | win_x2[w];
+}
 
-#if (!defined(__GNUC__) && defined(__clang__))
-__attribute__ ((optnone))
-#endif       
+//2126h - WH0 - Window 1 Left Position (X1) (W)
 void	W2126(uint32 addr, u32 val)
-{	
-  vu16 WH0 = (val & 0xFF);
-  //GBA
-  //4000040h - WIN0H - Window 0 Horizontal Dimensions (W)
-  //Bit   Expl.
-  //0-7   X2, Rightmost coordinate of window, plus 1
-  //8-15  X1, Leftmost coordinate of window
-  vu16 * WIN0H_ = (vu16 *)0x4000040;
-  win_x1[0] = WH0; //WIN0H is write-only: X2 is kept in win_x2
-  *WIN0H_ = (win_x2[0] | (WH0 << 8));
+{
+  if (win_x1[0] == (uint8)val)
+    return;
+  win_x1[0] = val;
+  win_h(0, (vu16 *)0x4000040);	// WIN0H: X1 bits 8-15, X2 bits 0-7
 }
 
 //2127h - WH1 - Window 1 Right Position (X2) (W)
-#if (defined(__GNUC__) && !defined(__clang__))
-__attribute__((optimize("O0")))
-#endif
-
-#if (!defined(__GNUC__) && defined(__clang__))
-__attribute__ ((optnone))
-#endif       
 void	W2127(uint32 addr, u32 val)
-{	
-  vu16 WH1 = (val & 0xFF);
-  //GBA
-  //4000040h - WIN0H - Window 0 Horizontal Dimensions (W)
-  //Bit   Expl.
-  //0-7   X2, Rightmost coordinate of window, plus 1
-  //8-15  X1, Leftmost coordinate of window
-  vu16 * WIN0H_ = (vu16 *)0x4000040;
-  win_x2[0] = WH1; //WIN0H is write-only: X1 is kept in win_x1
-  *WIN0H_ = ((win_x1[0] << 8) | WH1);
+{
+  if (win_x2[0] == (uint8)val)
+    return;
+  win_x2[0] = val;
+  win_h(0, (vu16 *)0x4000040);
 }
 
 //2128h - WH2 - Window 2 Left Position (X1) (W)
-#if (defined(__GNUC__) && !defined(__clang__))
-__attribute__((optimize("O0")))
-#endif
-
-#if (!defined(__GNUC__) && defined(__clang__))
-__attribute__ ((optnone))
-#endif       
 void	W2128(uint32 addr, u32 val)
-{	
-  vu16 WH2 = (val & 0xFF);
-  //GBA
-  //4000042h - WIN1H - Window 1 Horizontal Dimensions (W)
-  //Bit   Expl.
-  //0-7   X2, Rightmost coordinate of window, plus 1
-  //8-15  X1, Leftmost coordinate of window
-  vu16 * WIN1H_ = (vu16 *)0x4000042;
-  win_x1[1] = WH2; //WIN1H is write-only: X2 is kept in win_x2
-  *WIN1H_ = (win_x2[1] | (WH2 << 8));
+{
+  if (win_x1[1] == (uint8)val)
+    return;
+  win_x1[1] = val;
+  win_h(1, (vu16 *)0x4000042);	// WIN1H
 }
 
 //2129h - WH3 - Window 2 Right Position (X2) (W)
-#if (defined(__GNUC__) && !defined(__clang__))
-__attribute__((optimize("O0")))
-#endif
-
-#if (!defined(__GNUC__) && defined(__clang__))
-__attribute__ ((optnone))
-#endif       
 void	W2129(uint32 addr, u32 val)
-{	
-  vu16 WH3 = (val & 0xFF);
-  //GBA
-  //4000042h - WIN1H - Window 1 Horizontal Dimensions (W)
-  //Bit   Expl.
-  //0-7   X2, Rightmost coordinate of window, plus 1
-  //8-15  X1, Leftmost coordinate of window
-  vu16 * WIN1H_ = (vu16 *)0x4000042;
-  win_x2[1] = WH3; //WIN1H is write-only: X1 is kept in win_x1
-  *WIN1H_ = ((win_x1[1] << 8) | WH3);
+{
+  if (win_x2[1] == (uint8)val)
+    return;
+  win_x2[1] = val;
+  win_h(1, (vu16 *)0x4000042);
 }
 
 //2123h - W12SEL - Window BG1/BG2 Mask Settings (W)
