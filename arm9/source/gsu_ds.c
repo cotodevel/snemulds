@@ -25,7 +25,14 @@ GNU General Public License for more details.
 #pragma GCC optimize ("O2")
 
 #define GSU_DATA __attribute__((section(".dtcm")))
-#ifndef GSU_COVERAGE    /* larger, does not fit */
+
+/* The loop of gsu_run() in ARM assembly (gsu_asm.S), which goes to ITCM in
+   its place: gsu_run() keeps the slice entry and exit, in main RAM. */
+#ifndef GSU_NO_ASM
+#define GSU_ASM
+#endif
+
+#if !defined(GSU_COVERAGE) && !defined(GSU_ASM)    /* larger, does not fit */
 #define GSU_CODE __attribute__((section(".itcm")))
 #endif
 

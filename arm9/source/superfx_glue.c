@@ -256,6 +256,98 @@ uint8 SuperFX_read(uint32 address)
 	return b;
 }
 
+#ifdef GSU_LOCKSTEP
+/*
+ * Test build: each slice runs twice from the same state, with the C loop of
+ * gsu_run() then with the assembly one (gsu_asm.S). The registers, the
+ * hidden state and the RAM must be the same; the C result is kept. LOCKSTEP
+ * lines in the log, with the first difference of each bad slice.
+ */
+#include "gsu_asm.h"
+extern uint32_t gsu_core_size(void);
+extern void gsu_core_save(void *dst);
+extern void gsu_core_load(const void *src);
+
+#define LS_RAM0 ((uint8 *)0x02F00000)   /* unused TWL RAM, see autotest.c */
+#define LS_RAM1 ((uint8 *)0x02F20000)
+static uint8  ls_io0[GSU_IO_SIZE], ls_io1[GSU_IO_SIZE];
+static uint8  ls_core0[1536], ls_core1[1536];
+static uint32 ls_slices, ls_bad, ls_count;
+
+static int ls_first_diff(const uint8 *a, const uint8 *b, uint32 n)
+{
+	uint32 i;
+
+	for (i = 0; i < n; i++)
+		if (a[i] != b[i])
+			return (int)i;
+	return -1;
+}
+
+static uint32 gsu_run_lockstep(uint32 steps)
+{
+	static char msg[160];
+	const uint32 core = gsu_core_size();
+	uint32 n1, n2;
+	int dio, dcore, dram;
+
+	/* one slice out of 8: three copies of 128 KiB per slice are slow */
+	if (core > sizeof(ls_core0) || (ls_count++ & 7) != 0)
+	{
+		gsu_use_asm = 0;
+		return gsu_run(steps);
+	}
+	memcpy(ls_io0, GSU_io, GSU_IO_SIZE);
+	gsu_core_save(ls_core0);
+	memcpy(LS_RAM0, SUPERFX_RAM_ADDRESS, SUPERFX_RAM_SIZE);
+
+	gsu_use_asm = 0;
+	n1 = gsu_run(steps);
+	memcpy(ls_io1, GSU_io, GSU_IO_SIZE);
+	gsu_core_save(ls_core1);
+	memcpy(LS_RAM1, SUPERFX_RAM_ADDRESS, SUPERFX_RAM_SIZE);
+
+	memcpy(GSU_io, ls_io0, GSU_IO_SIZE);
+	gsu_core_load(ls_core0);
+	memcpy(SUPERFX_RAM_ADDRESS, LS_RAM0, SUPERFX_RAM_SIZE);
+	gsu_use_asm = 1;
+	n2 = gsu_run(steps);
+
+	ls_slices++;
+	dio = ls_first_diff(ls_io1, GSU_io, GSU_IO_SIZE);
+	gsu_core_save(ls_core0);
+	dcore = ls_first_diff(ls_core1, ls_core0, core);
+	dram = ls_first_diff(LS_RAM1, SUPERFX_RAM_ADDRESS, SUPERFX_RAM_SIZE);
+	if (n1 != n2 || dio >= 0 || dcore >= 0 || dram >= 0)
+	{
+		ls_bad++;
+		if (ls_bad <= 30)
+		{
+			snprintf(msg, sizeof(msg),
+			         "LOCKSTEP bad slice %lu from %02X:%04X steps %lu/%lu io %d (%02X/%02X) core %d (%02X/%02X) ram %d (%02X/%02X)",
+			         (unsigned long)ls_slices, ls_io0[GSU_IO_PBR], ls_io0[30] | (ls_io0[31] << 8),
+			         (unsigned long)n1, (unsigned long)n2,
+			         dio, dio >= 0 ? ls_io1[dio] : 0, dio >= 0 ? GSU_io[dio] : 0,
+			         dcore, dcore >= 0 ? ls_core1[dcore] : 0, dcore >= 0 ? ls_core0[dcore] : 0,
+			         dram, dram >= 0 ? LS_RAM1[dram] : 0, dram >= 0 ? SUPERFX_RAM_ADDRESS[dram] : 0);
+			SuperFX_debug(msg);
+		}
+		/* go on with the C result */
+		memcpy(GSU_io, ls_io1, GSU_IO_SIZE);
+		gsu_core_load(ls_core1);
+		memcpy(SUPERFX_RAM_ADDRESS, LS_RAM1, SUPERFX_RAM_SIZE);
+	}
+	if ((ls_slices & 0x3FFF) == 0)
+	{
+		snprintf(msg, sizeof(msg), "LOCKSTEP slices %lu bad %lu",
+		         (unsigned long)ls_slices, (unsigned long)ls_bad);
+		SuperFX_debug(msg);
+	}
+	return n1;
+}
+#define gsu_run gsu_run_lockstep
+#endif
+
 static void SuperFX_exec(void)
 {
 	uint32 n;
