@@ -88,6 +88,10 @@ extern struct s_cpu	CPU;
 extern int _offsetY_tab[4];
 extern uint32 screen_mode;
 extern int APU_MAX;
+/* SNES lines left during which the 65816 counts as talking with the SPC */
+extern int APU_port_lines;
+#define APU_PORT_LINES 4
+extern void APU_wait_guard(void);
 extern uint32 keys;
 extern int	SPC700_emu;
 extern int	PPU_fastDMA_2118_1(int offs, int bank, int len);
@@ -210,6 +214,7 @@ extern void	update_joypads();
 extern void SNES_update();
 extern void GoNMI();
 extern void GoIRQ();
+extern int GoIRQ_GSU();
 
 //snes.c
 extern void	init_GFX();

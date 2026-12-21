@@ -26,6 +26,7 @@ GNU General Public License for more details.
 
 #include "typedefsTGDS.h"
 #include "dsregs.h"
+#include "../autotest.h"
 #include "consoleTGDS.h"
 #include "guiTGDS.h"
 #include "biosTGDS.h"
@@ -516,6 +517,13 @@ int GUI_update()
 		//serve & dispatch (destroys) events
 		if (new_event)
 		{
+#ifdef SNEMULDS_AUTOTEST
+			if (new_event == GUI_EVENT_STYLUS)
+				autotest_log("GUI stylus %s %d,%d (raw %d,%d) p%X h%X r%X",
+				             g_event.event == EVENT_STYLUS_PRESSED ? "press" :
+				             g_event.event == EVENT_STYLUS_DRAGGED ? "drag" : "release",
+				             g_event.stl.x, g_event.stl.y, px, py, pressed, held, released);
+#endif
 			GUI_dispatchEvent(GUI.screen, new_event, &g_event);
 		}
 		

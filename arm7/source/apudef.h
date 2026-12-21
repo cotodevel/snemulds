@@ -29,3 +29,12 @@
 #define CYCLE_SHIFT 3           @ Amount to shift cycle amounts before adding/subtracting them
 
 #define ONE_APU_CYCLE 21
+
+@ SNEMULDS_IPC->APU_GUARD, from PORT_SPC_TO_SNES (checked in apu.c)
+#define APU_GUARD_OFFSET 64
+
+@ SPC cycles that run uninterrupted after a write to $F4-$F7
+@ (see ApuRun in apu.c)
+@ The end of the port write itself (5 cycles) counts. Longest known: the Konami driver
+@ clears its ports with $F1, 13 cycles after the last acknowledge of an upload.
+#define PORT_GUARD_CYCLES 20

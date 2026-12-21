@@ -27,6 +27,22 @@ GNU General Public License for more details.
 #include "gfx.h"
 #include "cfg.h"
 #include "snapshot.h"
+#include "superfx_glue.h"
+
+/* Buffer for the SPC block. SuperFX games (TWL mode) use the scratch area
+   next to the GSU RAM: a 66 KiB heap block could reach the ROM. */
+static u8 *snapshot_spc_buffer(void)
+{
+	if (CFG.SuperFX)
+		return SUPERFX_SCRATCH_ADDRESS;
+	return TGDSARM9Malloc(APU_STATE_SIZE);
+}
+
+static void snapshot_spc_free(u8 *buf)
+{
+	if (buf != NULL && buf != SUPERFX_SCRATCH_ADDRESS)
+		TGDSARM9Free(buf);
+}
 
 int		get_snapshot_name(char *file, uchar nb, char *name){
 	FILE *f = NULL;
@@ -112,7 +128,7 @@ bool	read_snapshot(char *file, uchar nb){
 	CPU.A  = snapshot->A;  CPU.X  = snapshot->X;  CPU.Y  = snapshot->Y;
 	CPU.S  = snapshot->S;  CPU.P  = snapshot->P;  CPU.D  = snapshot->D;
 	CPU.PB = snapshot->PB; CPU.DB = snapshot->DB; CPU.PC = snapshot->PC;
-	GFX.BG_scroll_reg = snapshot->BG_scroll_reg;
+	GFX.BG_scroll_latch = snapshot->BG_scroll_reg;
 	GFX.SC_incr = snapshot->SC_incr; GFX.FS_incr = snapshot->FS_incr;
 	GFX.OAM_upper_byte = snapshot->OAM_upper_byte;
 	SNES.PPU_NeedMultiply = snapshot->PPU_NeedMultiply;
@@ -123,22 +139,25 @@ bool	read_snapshot(char *file, uchar nb){
 		unpackOptions(snapshot->options[0], &snapshot->options[1]); 	
 	}
 
+	u8 * spcFile = NULL;
 	if (CFG.Sound_output) {
-		u8 * spcFile = TGDSARM9Malloc(0x10200);
-		memset(spcFile, 0, 0x10200);
+		spcFile = snapshot_spc_buffer();
 		if(spcFile == NULL){
 			return false;
 		}
-		APU_stop(); // Make sure that the APU is *completely* stopped
-		// Read SPC file format
-		fread(spcFile, 1, 0x10200, f);
-		APU_loadSpc(spcFile);	//blocking, wait APU init
-		//int StructFD = fileno(f);
-		//struct fd *fdinst = getStructFD(StructFD);
-		//int APUOffset = fdinst->filPtr->fptr;
-		//GUI_printf("read_snapshot() : %s \n", file);
-		//GUI_printf("APU payload offset write@ %x \n", APUOffset);
-		TGDSARM9Free(spcFile);
+		memset(spcFile, 0, APU_STATE_SIZE);
+		fread(spcFile, 1, APU_STATE_OLD, f);
+	}
+
+	// GSU (Super FX) block, after the APU one
+	if (CFG.SuperFX)
+		SuperFX_loadState(f);
+
+	// The end of the APU block is at the end of the file
+	if (spcFile != NULL) {
+		fread(spcFile + APU_STATE_OLD, 1, APU_STATE_SIZE - APU_STATE_OLD, f);
+		APU_loadSpc(spcFile);	// false: file without the SPC, it goes on as it is
+		snapshot_spc_free(spcFile);
 	}
 
 	TGDSARM9Free(snapshot);
@@ -206,7 +225,7 @@ bool write_snapshot(char *file, unsigned char nb, const char *name){
 	snapshot->S = CPU.S; snapshot->P = CPU.P; snapshot->D = CPU.D;
 	snapshot->PB = CPU.PB; snapshot->DB = CPU.DB; snapshot->PC = CPU.PC;
 
-	snapshot->BG_scroll_reg = GFX.BG_scroll_reg;
+	snapshot->BG_scroll_reg = GFX.BG_scroll_latch;
 	snapshot->SC_incr = GFX.SC_incr; snapshot->FS_incr = GFX.FS_incr;
 	snapshot->OAM_upper_byte = GFX.OAM_upper_byte;
 	snapshot->PPU_NeedMultiply = SNES.PPU_NeedMultiply;
@@ -218,22 +237,24 @@ bool write_snapshot(char *file, unsigned char nb, const char *name){
 	coherent_user_range_by_size((uint32)snapshot, sizeof(TSnapShot));
 	fwrite(snapshot, 1, sizeof(TSnapShot), f);
 
+	u8 * spcFile = NULL;
 	if (CFG.Sound_output) {
-		u8 * spcFile = TGDSARM9Malloc(0x10200);
-		memset(spcFile, 0, 0x10200);
+		spcFile = snapshot_spc_buffer();
 		if(spcFile == NULL){
 			return false;
 		}
-		APU_pause();	//APU_stop(); // Make sure that the APU is *completely* stopped
-		APU_saveSpc(spcFile);	//blocking, wait APU init
-		//int StructFD = fileno(f);
-		//struct fd *fdinst = getStructFD(StructFD);
-		//int APUOffset = fdinst->filPtr->fptr;
-		//GUI_printf("write_snapshot() : %s \n", file);
-		//GUI_printf("APU payload offset write@ %x \n", APUOffset);
-		fwrite(spcFile, 1, 0x10200, f);
-		TGDSARM9Free(spcFile);
-		APU_pause();	//restore apu
+		APU_saveSpc(spcFile);
+		fwrite(spcFile, 1, APU_STATE_OLD, f);
+	}
+
+	// GSU (Super FX) block, after the APU one
+	if (CFG.SuperFX)
+		SuperFX_saveState(f);
+
+	// The end of the APU block is at the end of the file
+	if (spcFile != NULL) {
+		fwrite(spcFile + APU_STATE_OLD, 1, APU_STATE_SIZE - APU_STATE_OLD, f);
+		snapshot_spc_free(spcFile);
 	}
 	TGDSARM9Free(snapshot);
 	TGDSARM9Free(header);

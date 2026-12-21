@@ -1,3 +1,4 @@
+#include "../autotest.h"
 #include <stdio.h>
 #include <string.h>
 #include "posixHandleTGDS.h"
@@ -153,6 +154,9 @@ int	GUIButton_handler(t_GUIZone *zone, int message, int param, void *arg)
 			}
 			if (ev->event == EVENT_STYLUS_RELEASED)
 			{
+#ifdef SNEMULDS_AUTOTEST
+				autotest_log("GUI button %d command (stylus)", zone->id);
+#endif
 				GUI_dispatchMessage(GUI.screen, GUI_COMMAND, zone->id, zone->data);
 				zone->state &= ~GUI_ST_PRESSED;
 			}

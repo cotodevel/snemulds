@@ -35,6 +35,7 @@ GNU General Public License for more details.
 */
 
 //This file abstracts specific SnemulDS console code that relies on core functionality.
+#include "../autotest.h"
 #include "guiTGDS.h"
 #include "consoleTGDS.h"
 #include "console_str.h"
@@ -55,6 +56,7 @@ GNU General Public License for more details.
 #include "conf.h"
 #include "snemulds_memmap.h"
 #include "snapshot.h"
+#include "superfx_glue.h"
 #include "about.h"
 #include "fileBrowse.h"	//generic template functions from TGDS: maintain 1 source, whose changes are globally accepted by all TGDS Projects.
 
@@ -491,6 +493,10 @@ int SPCSelectorHandler(t_GUIZone *zone, int msg, int param, void *arg){
 }
 
 int LoadStateHandler(t_GUIZone *zone, int msg, int param, void *arg){
+#ifdef SNEMULDS_AUTOTEST
+	if (msg == GUI_COMMAND)
+		autotest_log("GUI load state: command %d", param);
+#endif
 	if (msg == GUI_DRAW)
 		consoleClear(DefaultSessionConsole);
 	if (msg == GUI_COMMAND&& (param == 3|| param == 4)) // OK ou cancel
@@ -503,6 +509,9 @@ int LoadStateHandler(t_GUIZone *zone, int msg, int param, void *arg){
 			sint8 stateFile[100];
 			strcpy(stateFile, CFG.ROMFile);
 			strcpy(strrchr(stateFile, '.'), ".sml");
+#ifdef SNEMULDS_AUTOTEST
+			autotest_log("GUI load state: slot %d", id);
+#endif
 			if(read_snapshot(stateFile, id) == true){
 				//GUI_printf("read_snapshot()OK:%s\n", stateFile);
 			}
@@ -526,6 +535,10 @@ int LoadStateHandler(t_GUIZone *zone, int msg, int param, void *arg){
 }
 
 int SaveStateHandler(t_GUIZone *zone, int msg, int param, void *arg){
+#ifdef SNEMULDS_AUTOTEST
+	if (msg == GUI_COMMAND)
+		autotest_log("GUI save state: command %d", param);
+#endif
 	if (msg == GUI_DRAW)
 		consoleClear(DefaultSessionConsole);
 	if (msg == GUI_COMMAND && (param == 3 || param == 4)) // OK ou cancel
@@ -1340,6 +1353,19 @@ void	GUI_showROMInfos(int size){
 		S9xInitC4(); //must be called after SNES mem allocation takes place
 		CFG.CX4 = 1;
 		GUI_printf("CX4 game detected.");
+	}
+
+	//Is GSU (Super FX) coprocessor?
+	if(SuperFX_detect()){
+		if(__dsimode == true){
+			CFG.SuperFX = 1;
+			GUI_printf("SuperFX game detected.");
+			if (SuperFX_fixInterleave())
+				GUI_printf("SuperFX: interleaved dump, reordered.");
+		}
+		else{
+			GUI_printf("SuperFX game: TWL mode only.");
+		}
 	}
 }
 

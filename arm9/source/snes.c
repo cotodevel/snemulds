@@ -28,6 +28,7 @@ GNU General Public License for more details.
 #include "ppu.h"
 #include "snemulds_memmap.h"
 #include "ipcfifoTGDSUser.h"
+#include "superfx_glue.h"
 
 #define bzero(p, s)	memset(p, 0, s)
 
@@ -75,7 +76,7 @@ void	reset_GFX()
   bzero(GFX.spr_info_ext, 32);
   bzero(GFX.SNESPal, 256*2);
   //bzero(GFX.buf_screen.line[0], 256*240);
-  GFX.BG_scroll_reg = 0;
+  GFX.BG_scroll_latch = 0;
   GFX.FS_incr = GFX.OAM_upper_byte = 0;
   GFX.ScreenHeight = 224;
   //bzero(GFX.spr_cnt,240);
@@ -150,6 +151,11 @@ void	reset_SNES()
       SNESC.SRAM = SNESC.BSRAM;
       memset(SNESC.SRAM, 0xAA, 0x8000);
     }
+  if (CFG.SuperFX)
+    {
+      SuperFX_reset();
+      SuperFX_setupSRAM();
+    }
 /*  else
     {
       SNESC.SRAMMask = 0xFFFF;
@@ -205,7 +211,6 @@ void	UnInterleaveROM()
   int	nblocks = SNES.ROMSize >> 15;
   int	step = 64;
   uchar blocks[256], b;
-  uchar	*tmp;
 
   while (nblocks <= step)
     step >>= 1;
@@ -228,17 +233,28 @@ void	UnInterleaveROM()
         }
    }
 
-   tmp = TGDSARM9Malloc(0x8000);
+   /* The blocks are exchanged in place, a word at a time: a 32 KiB buffer
+      from the heap could overlap the ROM, which sits at a fixed address
+      right after the heap (seen with a 2 MiB SuperFX ROM). */
    for (i = 0;i < nblocks*2;i++)
      {
        for (j = i;j < nblocks*2;j++)
          {
   	   if (blocks[j] == i)
 	     {
-	       memmove(tmp, &SNESC.ROM[blocks[j]*0x8000], 0x8000);
-	       memmove(&SNESC.ROM[blocks[j]*0x8000],
-		       &SNESC.ROM[blocks[i]*0x8000], 0x8000);
-	       memmove(&SNESC.ROM[blocks[i]*0x8000], tmp, 0x8000);
+	       if (blocks[j] != blocks[i])
+	         {
+	           uint32 *p = (uint32 *)&SNESC.ROM[blocks[j]*0x8000];
+	           uint32 *q = (uint32 *)&SNESC.ROM[blocks[i]*0x8000];
+	           int k;
+
+	           for (k = 0; k < 0x8000/4; k++)
+	             {
+	               uint32 t = p[k];
+	               p[k] = q[k];
+	               q[k] = t;
+	             }
+	         }
 	       b = blocks[j];
 	       blocks[j] = blocks [i];
 	       blocks [i] = b;
@@ -246,7 +262,6 @@ void	UnInterleaveROM()
 	     }
 	 }
      }
-   TGDSARM9Free(tmp);
 }
 
 void	load_ROM(char *ROM, int ROM_size)

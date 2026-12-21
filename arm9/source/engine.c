@@ -36,6 +36,7 @@ GNU General Public License for more details.
 #include "gfx.h"
 #include "apu.h"
 #include "cfg.h"
+#include "superfx_glue.h"
 #include "core.h"
 #include "engine.h"
 #include "apu.h"
@@ -224,16 +225,21 @@ int initSNESEmpty(bool * firstTime, u32 inApuCacheSamples, bool inApuCacheSample
 	return 0;
 }
 
-__attribute__((section(".itcm")))
-#if (defined(__GNUC__) && !defined(__clang__))
-__attribute__((optimize("O0")))
-#endif
+/* The drawing takes up to 10 ms, during which the 65816 stands still. If it was
+   talking with the SPC, the SPC has to wait as well: it would go on and replace
+   an answer that the game has not read yet (Ultima VI). */
+static __attribute__((noinline)) void draw_frame(void)
+{
+	if (APU_port_lines)
+		SNEMULDS_IPC->APU_HOLD = 1;
+	draw_screen();
+	SNEMULDS_IPC->APU_HOLD = 0;
+}
 
-#if (!defined(__GNUC__) && defined(__clang__))
-__attribute__ ((optnone))
-#endif
+__attribute__((section(".itcm")))
 int go()
 {
+  SNEMULDS_IPC->APU_HOLD = 0;
   if (CPU.IsBreak) return 0;
 	
   while (1)
@@ -242,10 +248,17 @@ int go()
 	{
     	if ( GFX.need_update )
     	{
-			draw_screen();
+			/* sprites were taken at the end of the SNES V-blank */
+			PPU_deferred_draw = 1;
+			draw_frame();
+			PPU_deferred_draw = 0;
 			GFX.need_update = 0;
     	}
 		GFX.v_blank = 0;
+		/* until the next call: the menu, the frame counter (0.5 ms)... stop
+		   the 65816 as the drawing does */
+		if (APU_port_lines)
+			SNEMULDS_IPC->APU_HOLD = 1;
 		return 0;
 	}
 	
@@ -276,11 +289,16 @@ int go()
     	return 0;
     CPU.HCycles = NB_CYCLES;
 
+    if (CFG.SuperFX)
+      SuperFX_line();
+
     SNES.UsedCycles = 0;
  
  	/* HBLANK Starts here */
  
 	SNES.V_Count++;
+	if (APU_port_lines)
+		APU_port_lines--;
 	if (SNES.V_Count > (SNES.NTSC ? 261 : 311))
 	{
       SNES.V_Count = 0;
@@ -288,7 +306,9 @@ int go()
 	}
     if (SNES.V_Count < GFX.ScreenHeight) 
     {    
-      if (!(PPU_PORT[0x00]&0x80) && DMA_PORT[0x0C] && CFG.BG_Layer&0x80)
+      /* HDMA also runs while the screen is blanked: Star Fox turns the
+         screen on with a HDMA table for $2100 */
+      if (DMA_PORT[0x0C] && CFG.BG_Layer&0x80)
         HDMA_write();
       SNES.HDMA_line++;
 
@@ -318,8 +338,8 @@ int go()
 //      memset(GFX.tiles_ry,8,4);
 /*      if (GFX.frame_d && (CFG.BG_Layer & 0x10))
         draw_sprites();*/
-      draw_screen();
-      GFX.BG_scroll_reg = 0;
+      draw_frame();
+      PPU_scroll_flush();
       SNES.HDMA_line = 0;
       PPU_PORT[0x02] = GFX.Old_SpriteAddress;
       GFX.OAM_upper_byte = 0;

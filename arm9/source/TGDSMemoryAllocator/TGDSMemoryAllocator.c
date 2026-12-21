@@ -58,6 +58,11 @@ struct AllocatorInstance * getProjectSpecificMemoryAllocatorSetup(bool isCustomT
 
 	////////[Custom Memory implementation: WoopsiSDK TGDS-multiboot interoperability]////////
 
+//Lowest fixed ROM address (snemulds_memmap.c, mem_init_paging()) and the room
+//left below it for the newlib heap, which TGDS puts after the Xmem pool.
+#define ROM_LOWEST_FIXED_ADDRESS	((u32)0x020E5000)
+#define NEWLIB_HEAP_RESERVE			((u32)(96*1024))	//~76K used once a game runs
+
 //Definition that overrides the weaksymbol expected from toolchain to init ARM9's TGDS memory allocation
 struct AllocatorInstance * getWoopsiSDKToolchainGenericDSMultibootMemoryAllocatorSetup(bool isCustomTGDSMalloc){
 	struct AllocatorInstance * customMemoryAllocator = &CustomAllocatorInstance;
@@ -67,6 +72,18 @@ struct AllocatorInstance * getWoopsiSDKToolchainGenericDSMultibootMemoryAllocato
 	extern u32 __vma_stub_end__;
 	customMemoryAllocator->ARM9MallocStartaddress = (u32)&__vma_stub_end__;
 	customMemoryAllocator->memoryToAllocate = (480*1024); //240K of free memory :(, this means GUI won't segfault now but ROM probably will (3MB or less) and will require a reload everytime GUI is tweaked
+	//The ROM of most games is loaded at a fixed address (mem_init_paging():
+	//0x020F0000, 0x020E5000 for a few), and the newlib heap (fopen, printf...)
+	//starts right after this pool: both must end below the ROM.
+	//About 200K of the 480K pool were still free once a game runs; the newlib
+	//heap used about 76K more after the pool.
+	{
+		u32 limit = ROM_LOWEST_FIXED_ADDRESS - NEWLIB_HEAP_RESERVE;
+		u32 start = customMemoryAllocator->ARM9MallocStartaddress;
+		if (start + customMemoryAllocator->memoryToAllocate > limit){
+			customMemoryAllocator->memoryToAllocate = (limit - start) & ~1023;
+		}
+	}
 	customMemoryAllocator->CustomTGDSMalloc9 = (TGDSARM9MallocHandler)&Xmalloc;
 	customMemoryAllocator->CustomTGDSCalloc9 = (TGDSARM9CallocHandler)&Xcalloc;
 	customMemoryAllocator->CustomTGDSFree9 = (TGDSARM9FreeHandler)&Xfree;
