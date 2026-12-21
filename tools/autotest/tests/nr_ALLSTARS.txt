@@ -1,0 +1,18 @@
+# Boot, then START, A and a few moves
+rom 0:/snes/ALLSTARS.SMC
+300 shot a0300
+600 shot a0600
+610 START 10
+900 shot a0900
+910 START 10
+1200 shot a1200
+1210 A 10
+1500 shot a1500
+1510 START 10
+1800 shot a1800
+1810 RIGHT 120
+1940 shot a1940
+1950 A 10
+2100 LEFT 60
+2200 shot a2200
+2210 end

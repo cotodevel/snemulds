@@ -1,0 +1,21 @@
+# The ROMs the tests of tests\ use. ROMs are not provided: bring your own.
+# setup.ps1 -Roms <folder> copies them to the SD card under the name in the
+# first column (with their own extension), recognised by CRC32 (computed
+# without the 512-byte copier header) or else by the title in the ROM header.
+#
+# name     | CRC32    | header title          | game
+ALLSTARS   | 7E8FE01A | SUPER MARIO ALL_STARS | Super Mario All-Stars (USA)
+BOMBMAN5   | 06B1F0F5 | Hu SUPER BOMBERMAN 5  | Super Bomberman 5 (Japan)
+CASTLE4    | B76714F8 | SUPER CASTLEVANIA 4   | Super Castlevania IV (USA)
+CHRONO     | 2D206BF7 | CHRONO TRIGGER        | Chrono Trigger (USA)
+CONTRA3    | E89F6F52 | CONTRA3 THE ALIEN WAR | Contra III: The Alien Wars (USA)
+DKC1       | 2E197A49 | DONKEY KONG COUNTRY   | Donkey Kong Country (USA)
+FZERO      | F1D8F5DA | F-ZERO                | F-Zero (USA)
+GOOFTROP   | 40F75507 | GOOF TROOP            | Goof Troop (USA)
+MARIO      | B19ED489 | SUPER MARIOWORLD      | Super Mario World (USA)
+METROID3   | 1C665FBC | Super Metroid         | Super Metroid (Japan, USA)
+STARFOX    | 8FC4E6D0 | STAR FOX              | Star Fox (USA) (Rev 2), SuperFX
+TERANIGM   | 974523FF | TERRANIGMA P          | Terranigma (Europe)
+ULTIMA6    | C3FDAE2F |                       | Ultima VI: The False Prophet (USA)
+YISLAND    | 7BDC6A78 | YOSHI'S ISLAND        | Super Mario World 2: Yoshi's Island (USA), SuperFX 2
+ZELDA      | 777AAC2F | THE LEGEND OF ZELDA   | The Legend of Zelda: A Link to the Past (USA)
