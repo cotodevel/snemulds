@@ -333,6 +333,12 @@ void DMA_transfert(uchar port)
   {
 	  DMA_address = PPU_fastDMA_2118_1(DMA_address, DMA_bank, DMA_len);
   }
+  else if (PPU_port == 0x2180 && (DMA_info & 0x87) == 0)
+  {
+	  /* to the WRAM port: Yoshi's Island sends about 4 KB per frame there */
+	  DMA_address = mem_dma_to_wram(DMA_address, DMA_bank, DMA_len,
+	                                (DMA_info & 0x08) ? 0 : (DMA_info & 0x10) ? -1 : 1);
+  }
   else
   {
   if ((DMA_info&0x80) == 0) {
