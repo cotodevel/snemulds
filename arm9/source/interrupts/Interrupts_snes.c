@@ -58,8 +58,9 @@ void Timer3handlerUser(){
 __attribute__((section(".itcm")))
 #endif
 void HblankUser(){
-	SNEMULDS_IPC->APU_ADDR_CMD = 0xFFFFFFFF;
-
+	/* No more writes to SNEMULDS_IPC->APU_ADDR_CMD here (0xFFFFFFFF, then 0): the ARM7
+	   never reads it, and each write to this uncached word took about 190 cycles, 2.6 %
+	   of the ARM9 time (mdstest profile). */
 	if (REG_VCOUNT >= 192)
 	{
 		if (REG_VCOUNT == 192) // We are last scanline, update first line GFX
@@ -74,7 +75,7 @@ void HblankUser(){
 
 	//	h_blank=1;
 	end:
-	SNEMULDS_IPC->APU_ADDR_CMD = 0;
+	;
 	
     //GUI_printf("hblank! \n");	
 }
