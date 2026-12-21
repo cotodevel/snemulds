@@ -221,6 +221,7 @@ extern int		GUI_getZoneTextHeight(t_GUIZone *zone);
 extern int GUI_drawAlignText(t_GUIZone *zone, int flags, int y, int col, sint8 *text);
 
 extern void switchToTGDSConsoleColors();
+extern void GUI_showSpeed(int speed);
 extern void switchToSnemulDSConsoleColors();
 
 #ifdef __cplusplus

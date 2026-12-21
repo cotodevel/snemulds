@@ -1449,3 +1449,25 @@ int GUI_drawAlignText(t_GUIZone *zone, int flags, int y, int col, sint8 *text)
 	}
 	return sy;
 }
+
+/* Emulation speed (SNES frames per 100 DS frames, in %), bottom left of the
+   main menu, under the buttons. On with ShowSpeed = 1 in snemul.cfg. */
+#define SPEED_Y	180		/* first line of the cleared band, down to 191 */
+#define SPEED_W	64		/* pixels cleared, enough for "100%" */
+void GUI_showSpeed(int speed)
+{
+	static char buf[16];
+	t_GUIZone zone;
+	uint16 *p = GUI.DSFrameBuffer + SPEED_Y*128;	/* 8 bit pixels, 2 per halfword */
+	int x, y;
+
+	if (GUI.screen != scr_main)	/* the other menus may use this corner */
+		return;
+	for (y = SPEED_Y; y < 192; y++, p += 128)
+		for (x = 0; x < SPEED_W/2; x++)
+			p[x] = 0;
+	zone.x1 = 0; zone.y1 = 0; zone.x2 = 256; zone.y2 = 192;
+	zone.font = &smallfont_7_font;
+	sprintf(buf, "%d%%", speed);
+	GUI_drawText(&zone, 2, SPEED_Y+2, 0xff, (sint8 *)buf, false);
+}

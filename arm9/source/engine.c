@@ -356,7 +356,8 @@ int go()
       {
     	  GFX.speed = GFX.nb_frames * 100 / (GFX.DSFrame - GFX.DSLastFrame);
     	  GFX.DSLastFrame = GFX.DSFrame;  
-    	  //GUI_console_printf(0, 23, "% 3d%%             ",  GFX.speed);
+    	  if (CFG.ShowSpeed)
+    		  GUI_showSpeed(GFX.speed);
 //        GUI_console_printf(20, 23, "DBG=%d", CFG.Debug2),
 
 		  //GUI_console_printf(26, 23, "%02d:%02d",
