@@ -493,6 +493,34 @@ static GSU_SEPARATE uint32_t plot_span(uint32_t *r, uint32_t left, const uint8_t
 }
 
 /*
+ * Fills 'words' 16-bit words at p (2-byte aligned) with v16, 32 bits at a
+ * time. The memset of newlib nano writes one byte per loop: Star Fox clears
+ * its 21 KB picture with fill_words() for every image, and that byte loop
+ * took 5 % of the time of its intro.
+ */
+__attribute__((optimize("no-tree-loop-distribute-patterns")))
+static inline void fill16(uint8_t *p, uint32_t v16, uint32_t words)
+{
+    uint32_t v = v16 | (v16 << 16), *w;
+
+    if (((uintptr_t)p & 2) && words)
+    {
+        *(uint16_t *)p = (uint16_t)v16;
+        p += 2;
+        words--;
+    }
+    w = (uint32_t *)p;
+    for (; words >= 8; words -= 8, w += 4)
+    {
+        w[0] = v; w[1] = v; w[2] = v; w[3] = v;
+    }
+    for (; words >= 2; words -= 2)
+        *w++ = v;
+    if (words)
+        *(uint16_t *)w = (uint16_t)v16;
+}
+
+/*
  * R13 points to STW (R1), INC R1, LOOP, INC R1: memory filled with R0. One
  * pass is INC R1 (delay slot), STW, INC R1, LOOP. Only for even addresses, up
  * to the end of the bank.
@@ -519,18 +547,7 @@ static GSU_SEPARATE uint32_t fill_words(uint32_t *r, uint32_t left, const uint8_
     if (total > n)
         total = n;
 
-    if ((r[0] & 0xFF) == (r[0] >> 8))
-    {
-        memset(p, (int)(r[0] & 0xFF), total * 2);
-    }
-    else
-    {
-        for (n = 0; n < total; n++)
-        {
-            p[2 * n] = (uint8_t)r[0];
-            p[2 * n + 1] = (uint8_t)(r[0] >> 8);
-        }
-    }
+    fill16(p, r[0] & 0xFFFF, total);     /* p[0] = low byte, p[1] = high */
     r[1] += 2 * total;
     r[12] -= total;
     return total;
