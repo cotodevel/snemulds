@@ -288,6 +288,9 @@ int	PPU_fastDMA_2118_1(int offs, int bank, int len)
 	return offs+len;
 }
 
+/* Whole lines of a general DMA that the 65816 still has to wait, see go(). */
+uint32	DMA_stall_lines;
+
 void DMA_transfert(uchar port)
 {
   uint		tmp;
@@ -308,26 +311,13 @@ void DMA_transfert(uchar port)
 /*   FS_flog("DMA[%d] %06X->%04X SIZE:%05X VRAM : %04X\n", port,
       DMA_address+(DMA_bank<<16), PPU_port, DMA_len, PPU_PORT[0x16]);*/
 
+  /* The 65816 waits for the end of the DMA: the part of a line now, the whole lines
+     in go(), which still runs them (HDMA, drawing, GSU, interrupts), as the SNES does.
+     Jumping over these lines (V_Count += lines, before) left them without HDMA and
+     without drawing: on the Yoshi's Island title, four DMAs of 3.5 KB to $2180 at
+     lines 10-122 delayed the mode 7 switch from line 118 to 194 */
   ADD_CYCLES (DMA_len % NB_CYCLES);
-  if (DMA_len >= NB_CYCLES)
-  {
-  	  if (SNES.V_Count < GFX.ScreenHeight && 
-  	  	  SNES.V_Count+(DMA_len / NB_CYCLES) >= GFX.ScreenHeight)
-  	  	SNES.DelayedNMI = 1;
-	  {
-	  	  /* A DMA that runs past the end of the frame must not jump over its
-	  	     last line: go() restarts the HDMA tables and draws the screen
-	  	     there, after the NMI. Star Fox sends 10 KB from line 207. */
-	  	  uint	last = (SNES.NTSC ? 261 : 311);
-	  	  uint	line = SNES.V_Count + (DMA_len / NB_CYCLES);
-
-	  	  last -= SNES.DelayedNMI ? 2 : 1;
-	  	  if (SNES.V_Count <= last && line > last)
-	  	  	line = last;
-	  	  SNES.V_Count = line;
-	  }
-	   
-  }  
+  DMA_stall_lines += DMA_len / NB_CYCLES;
 
   if (CFG.FastDMA && PPU_port == 0x2118 && DMA_info == 1)
   {
@@ -970,6 +960,8 @@ void	W2106(uint32 addr, u32 val)
 __attribute__((section(".itcm")))         
 void	W2107(uint32 addr, uint32 value)
 {		
+	if (value == PPU_PORT[0x07])	/* the map of a BG drawn with 16x16 tiles is not the SNES one */
+		return;
 	GFX.map_slot[0] = (value&0x7C)>>2;
 	if (!(PPU_PORT[0x05]&(0x10 << 0)))	
 	{
@@ -982,6 +974,8 @@ void	W2107(uint32 addr, uint32 value)
 __attribute__((section(".itcm")))
 void	W2108(uint32 addr, uint32 value)
 {		
+	if (value == PPU_PORT[0x08])	/* the map of a BG drawn with 16x16 tiles is not the SNES one */
+		return;
 	GFX.map_slot[1] = (value&0x7C)>>2;
 	if (!(PPU_PORT[0x05]&(0x10 << 1)))	
 	{
@@ -994,6 +988,8 @@ void	W2108(uint32 addr, uint32 value)
 __attribute__((section(".itcm")))
 void	W2109(uint32 addr, uint32 value)
 {		
+	if (value == PPU_PORT[0x09])	/* the map of a BG drawn with 16x16 tiles is not the SNES one */
+		return;
 	GFX.map_slot[2] = (value&0x7C)>>2;
 	if (!(PPU_PORT[0x05]&(0x10 << 2)))
 	{	
@@ -1010,6 +1006,8 @@ void	W2109(uint32 addr, uint32 value)
 __attribute__((section(".itcm")))
 void	W210A(uint32 addr, uint32 value)
 {		
+	if (value == PPU_PORT[0x0A])	/* the map of a BG drawn with 16x16 tiles is not the SNES one */
+		return;
 	GFX.map_slot[3] = (value&0x7C)>>2;
 	if (!(PPU_PORT[0x05]&(0x10 << 3)))	
 	{	

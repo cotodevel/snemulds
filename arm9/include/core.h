@@ -80,6 +80,7 @@ extern void zeroMemory( void * addr, uint32 count );
 
 //Snes Hardware
 extern struct s_cpu	CPU;
+extern uint32	DMA_stall_lines;
 //extern struct s_snes	SNES;
 //extern struct s_snescore	SNESC;
 //extern struct s_gfx	GFX;

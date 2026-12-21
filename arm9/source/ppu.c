@@ -149,6 +149,14 @@ int		BG3HasHighPriorityTiles = 1;
    Updated whenever the BG1 map is converted (draw_plane). */
 int		BG1AllHigh = 0;
 
+/* Mode 0: the BG2 tiles shown all have the priority bit, and the BG1 tiles
+   shown have none (Yoshi's Island title: logo on BG2, sky on BG1). BG2
+   then goes in front of BG1, as on the SNES (BG1H > BG2H > BG1L > BG2L),
+   with the priority 3 sprites (draw_sprites). Set by renderMode1() from
+   the map rows that the mode 0 lines show (mode0_rows_line). */
+int		BG2Front = 0;
+static uint32	Mode0Rows[2][2], Mode0RowsLast[2][2];	/* [bg][rows 0-31, 32-63] */
+
 /* DS map that draw_plane_body fills, when not the BG's own map (BG3 split). */
 static uint16 *BG3DrawTarget = NULL;
 
@@ -885,6 +893,8 @@ static uint16 *PPU_plane_tiles(int bg)
 //__attribute__((section(".itcm")))
 static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
 {
+  /* mode 0: BG1 takes the DS palettes 8-15, see PPU_set_layout() */
+  int		pal1 = (bg == 0 && bg_mode == 2) ? 8 : 0;
   int		i, j, map_address;
   int		tilenb, f, p;  	
   uint16	*map_ptr;
@@ -947,7 +957,7 @@ static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int
   	{
   		//tilenb = *map_ptr++;
   		tilenb = map_ptr[i];
-  		p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14;
+  		p = ((tilenb&0x1c00) >> 10) + pal1; f = (tilenb&0xc000) >> 14;
   		if (bg == 2)
   		{
   			if ((tilenb&0x3ff) != 0)
@@ -973,7 +983,7 @@ static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int
   	for (i = 0; i < 64*64; i++)
   	{
   		tilenb = map_ptr[i];
-  		p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14; tilenb &= 0x3ff;
+  		p = ((tilenb&0x1c00) >> 10) + pal1; f = (tilenb&0xc000) >> 14; tilenb &= 0x3ff;
   		if (!TILE_DEF(tilenb))
   		{ 		
   			add_tile(GFX.tile_address[bg], vram_addr, tilenb);
@@ -989,7 +999,7 @@ static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int
   	for (i = 0; i < 64*32; i++)
   	{
   		tilenb = map_ptr[i];
-  		p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14;
+  		p = ((tilenb&0x1c00) >> 10) + pal1; f = (tilenb&0xc000) >> 14;
   		if (bg == 2)
   		{
   			if ((tilenb&0x3ff) != 0)
@@ -1014,7 +1024,7 @@ static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int
   	for (i = 0; i < 32*64; i++)
   	{
   		tilenb = map_ptr[i];
-  		p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14;
+  		p = ((tilenb&0x1c00) >> 10) + pal1; f = (tilenb&0xc000) >> 14;
   		if (bg == 2)
   		{
   			if ((tilenb&0x3ff) != 0)
@@ -1053,7 +1063,7 @@ static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int
         tilenb = map_ptr[(i&31)+((i >> 5) << 10)];
         i &= 31;
         
-        p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14; tilenb &= 0x3ff;
+        p = ((tilenb&0x1c00) >> 10) + pal1; f = (tilenb&0xc000) >> 14; tilenb &= 0x3ff;
         
         /* Each of the four 8x8 tiles is checked: a VRAM write can
            invalidate one of them alone. */
@@ -1478,6 +1488,7 @@ void	draw_plane(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
 
 void	draw_plane_withpriority(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
 {
+  int		pal1 = (bg == 0 && bg_mode == 2) ? 8 : 0;	/* see PPU_set_layout() */
   int		i, map_address;
   int		tilenb, f, p, pr;  	
   uint16	*map_ptr;
@@ -1539,7 +1550,7 @@ void	draw_plane_withpriority(int bg, int bg_mode, int nb_tilex, int nb_tiley, in
   	for (i = nb_tilex*nb_tiley; i >= 0; i--)
   	{
   		tilenb = map_ptr[i];
-  		p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14;
+  		p = ((tilenb&0x1c00) >> 10) + pal1; f = (tilenb&0xc000) >> 14;
   		pr = (tilenb&0x2000);
   	    tilenb &= 0x3ff;
   		if (!TILE_DEF(tilenb))
@@ -1887,6 +1898,10 @@ void draw_sprites(/*unsigned char pf*/)
 			    CFG.LayersConf == 0 && CFG.TilePriorityBG == -1 &&
 			    !(PPU_PORT[0x05]&8))
 				sprite.pr = 0;
+			/* BG2 moved to DS priority 0 (BG2Front): the same */
+			if (GFX.spr_info[i].pf_priority == 3 && BG2Front &&
+			    CFG.LayersConf == 0 && CFG.TilePriorityBG == -1)
+				sprite.pr = 0;
 			/* BG3 in front of everything (BG3H > OBJ3 > BG1H > BG2H >
 			   OBJ2): BG1 cannot move up, the priority 2 sprites go
 			   behind it (fence of Super Castlevania IV, level 1) */
@@ -2077,6 +2092,94 @@ static inline void Layers_line(void)
 	LayersNow |= PPU_PORT[0x2C] | PPU_PORT[0x2D];
 }
 
+/* Map rows of BG1 and BG2 shown on the mode 0 lines, see BG2Front */
+static inline void mode0_rows_line(void)
+{
+	static int	last;
+	int			bg;
+
+	if (SNES.V_Count < last)
+	{
+		memcpy(Mode0RowsLast, Mode0Rows, sizeof(Mode0Rows));
+		memset(Mode0Rows, 0, sizeof(Mode0Rows));
+	}
+	last = SNES.V_Count;
+	if ((PPU_PORT[0x05]&7) != 0)
+		return;
+	for (bg = 0; bg < 2; bg++)
+		if ((PPU_PORT[0x2C] | PPU_PORT[0x2D]) & (1<<bg))
+		{
+			int sh = (PPU_PORT[0x05] & (0x10<<bg)) ? 4 : 3;
+			int row = ((SNES.V_Count + PPU_PORT[0x0E + 2*bg]) >> sh) &
+					  ((PPU_PORT[0x07+bg] & 2) ? 63 : 31);
+
+			Mode0Rows[bg][row>>5] |= 1u << (row&31);
+		}
+}
+
+/* Is a 2bpp tile of a BG all transparent? */
+static int tile2_empty(int bg, int t)
+{
+	const uint32 *p = (const uint32 *)(SNESC.VRAM +
+		((GFX.tile_address[bg] + (t & 1023)*16) & 0xFFFF));
+
+	return !(p[0] | p[1] | p[2] | p[3]);
+}
+
+/* Mode 0: the tiles on the given map rows of a BG. Bit 0: a visible tile
+   with the priority bit, bit 1: a visible tile without it. */
+static int mode0_rows_tiles(int bg, const uint32 *rows)
+{
+	const uint8	*vr = SNESC.VRAM;
+	int			sc = PPU_PORT[0x07+bg] & 3, t16 = (PPU_PORT[0x05] & (0x10<<bg)) != 0;
+	int			base = GFX.map_slot[bg] << 11, row, col, found = 0;
+
+	for (row = 0; row < 64; row++)
+	{
+		if (!(rows[row>>5] & (1u << (row&31))))
+			continue;
+		for (col = 0; col < ((sc & 1) ? 64 : 32); col++)
+		{
+			int a = base + (row&31)*64 + (col&31)*2 + ((col>>5) ? 0x800 : 0) +
+					((row>>5) ? ((sc & 1) ? 0x1000 : 0x800) : 0);
+			int e = vr[a & 0xFFFF] | (vr[(a+1) & 0xFFFF] << 8), t = e & 0x3FF;
+			int bit = (e & 0x2000) ? 1 : 2;
+
+			if (found & bit)
+				continue;
+			if (!tile2_empty(bg, t) || (t16 && (!tile2_empty(bg, t+1) ||
+				!tile2_empty(bg, t+16) || !tile2_empty(bg, t+17))))
+			{
+				found |= bit;
+				if (found == 3)
+					return 3;
+			}
+		}
+	}
+	return found;
+}
+
+static void BG2Front_update(void)
+{
+	int	old = BG2Front;
+
+	BG2Front = 0;
+	if ((PPU_PORT[0x05]&7) == 0)
+	{
+		uint32 r1[2], r2[2];
+		int k;
+
+		for (k = 0; k < 2; k++)
+		{
+			r1[k] = Mode0Rows[0][k] | Mode0RowsLast[0][k];
+			r2[k] = Mode0Rows[1][k] | Mode0RowsLast[1][k];
+		}
+		BG2Front = !(mode0_rows_tiles(0, r1) & 1) && mode0_rows_tiles(1, r2) == 1;
+	}
+	if (BG2Front != old)
+		GFX.Sprites_table_dirty = 1;	/* their priority depends on it */
+}
+
 static inline uint32 Layers_shown(void)
 {
 	return LayersBefore | LayersNow | PPU_PORT[0x2C] | PPU_PORT[0x2D];
@@ -2087,6 +2190,8 @@ void renderMode1(NB_BG, MODE_1, MODE_2, MODE_3, MODE_4)
    uint32 SB;
 
    BG3_maps_check();
+   if (CFG.LayersConf == 0 && CFG.TilePriorityBG == -1)
+     BG2Front_update();
 
    SB = Layers_shown()&CFG.BG_Layer&((1<<NB_BG)-1);
    
@@ -2173,6 +2278,14 @@ void PPU_RenderLineMode1(uint32 NB_BG, uint32 MODE_1, uint32 MODE_2, uint32 MODE
   /* BG1 made of high priority tiles only: in front of the priority 2
      sprites (they are at DS priority 1); see BG1AllHigh */
   if (CFG.TilePriorityBG == -1 && (SB&0x01) && BG1AllHigh && !(PPU_PORT[0x05]&8)) order[0] = 0;
+
+  /* BG2 in front of BG1, see BG2Front */
+  if (CFG.TilePriorityBG == -1 && BG2Front && (SB&0x02) && (PPU_PORT[0x05]&7) == 0)
+  {
+  	order[1] = 0;
+  	if (order[0] == 0)
+  		order[0] = 1;
+  }
 
   /* SPRITE MAINSCREEN : 1 0 */
   if ((SB&0x04) && (PPU_PORT[0x05]&8) && BG3TilePriority > 0 && BG3_has_high()) order[2] = 0;
@@ -2407,6 +2520,39 @@ void	update_scrollx(int bg)
 #endif
 
 
+/*
+ * Colors 0-3 of the 16 DS BG palettes, by SNES mode of the line (the other
+ * colors are always DS color n = SNES color n):
+ *   mode 0  four BGs with 4 colors: DS palettes 0-7 hold the BG2 palettes
+ *           (SNES colors 32-63), 8-15 the BG1 ones (SNES 0-31). BG3 and BG4
+ *           do not have their own yet.
+ *   mode 1  DS palettes 0-7 are the SNES ones (BG1, BG2), 8-15 hold the
+ *           BG3 palettes (SNES 0-31).
+ *   others  DS color n = SNES color n.
+ * A frame can mix modes (Yoshi's Island title: mode 0 above, mode 7 below):
+ * PPU_updateGFX() changes the layout between the lines.
+ */
+static volatile int	PalLayout = 2;
+
+static inline int pal_source(int layout, int q, int c)
+{
+	if (q >= 8 && layout != 2)
+		return ((q-8)<<2) + c;
+	if (q < 8 && layout == 0)
+		return 32 + (q<<2) + c;
+	return (q<<4) + c;
+}
+
+static void PPU_set_layout(int layout)
+{
+	int	q, c;
+
+	for (q = 0; q < 16; q++)
+		for (c = (q == 0); c < 4; c++)	/* DS color 0 is the back color */
+			BG_PALETTE[(q<<4)+c] = GFX.SNESPal[pal_source(layout, q, c)];
+	PalLayout = layout;
+}
+
 //__attribute__((section(".itcm"))) //if in ITCM, causes crashes after beating DKC3 1st boss
 void	PPU_updateGFX(int line)
 {
@@ -2442,6 +2588,13 @@ void	PPU_updateGFX(int line)
 	}
 	}
 		
+	{
+		int layout = l->mode == 0 ? 0 : l->mode == 1 ? 1 : 2;
+
+		if (layout != PalLayout)
+			PPU_set_layout(layout);
+	}
+
 	if (l->mode == 7)
 	{	
 		asm("ldr  	r2, [%1, #12];"
@@ -2885,6 +3038,7 @@ void	PPU_line_render()
 	}
 	GFX.was_not_blanked = 1;
 	Layers_line();
+	mode0_rows_line();
 	scroll_range_line();
 	if (TiltPending)
 	{
@@ -3000,6 +3154,7 @@ void	PPU_line_render_scaled()
 	}
 	GFX.was_not_blanked = 1;
 	Layers_line();
+	mode0_rows_line();
 
 	// Sprite address change detection
 	// If sprite address change is outside DS's screen, put the event at line #0
@@ -3187,27 +3342,22 @@ void draw_screen()
 
 void	PPU_setPalette(int c, uint16 rgb)
 {
-	if ((PPU_PORT[0x05]&7) > 1)
-	{
-		if (c > 0/* || !(PPU_PORT[0x31]&0x20)*/) // FIXME
-			BG_PALETTE[c] = rgb; 
-		if (c >= 128)
-			SPRITE_PALETTE[c-128] = rgb;
-		return;
-	}
-	
-	if (c < 128) // TILE color
-	{
-		
-		if (c > 0/* || !(PPU_PORT[0x31]&0x20)*/) // FIXME
-			BG_PALETTE[c] = rgb;
-		// Recopie pour les palettes 2 bits
-		if (c < 32)
-		  	BG_PALETTE[128+((c>>2)<<4)+(c&3)] = rgb;
-	}
-	else // SPRITE color
+	uint32	ime = REG_IME;
+	int		layout;
+
+	if (c >= 128)
 		SPRITE_PALETTE[c-128] = rgb;
+	REG_IME = 0;	/* PalLayout changes in the H-blank interrupt */
+	layout = PalLayout;
+	if (c > 0 && ((c & 12) || pal_source(layout, c>>4, c&3) == c))
+		BG_PALETTE[c] = rgb;
+	if (layout != 2 && c < 32)
+		BG_PALETTE[128+((c>>2)<<4)+(c&3)] = rgb;
+	if (layout == 0 && c > 32 && c < 64)
+		BG_PALETTE[(((c-32)>>2)<<4)+(c&3)] = rgb;
+	REG_IME = ime;
 }
+
 
 void	PPU_setScreen(int value)
 {     

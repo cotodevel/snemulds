@@ -263,6 +263,20 @@ int go()
 	}
 	
 	CPU.HCycles = SNES.UsedCycles;	
+	if (DMA_stall_lines)
+	{
+		/* a general DMA still runs: the 65816 waits for this whole line; an IRQ is
+		   taken once the DMA is over (GoIRQ only prepares the jump) */
+		DMA_stall_lines--;
+		if ((DMA_PORT[0x00]&0x10) && (!(DMA_PORT[0x00]&0x20) ||
+		    SNES.V_Count == (DMA_PORT[0x09]&0xff)+((DMA_PORT[0x0A]&0xff)<<8)))
+		{
+			GoIRQ();
+			DMA_PORT[0x11] = 0x80;
+		}
+	}
+	else
+	{
     if (DMA_PORT[0x00]&0x10) 
     {
       if (!(DMA_PORT[0x00]&0x20) ||
@@ -287,6 +301,7 @@ int go()
     CPU_goto(NB_CYCLES-CPU.HCycles); 
     if (CPU.IsBreak) 
     	return 0;
+	}
     CPU.HCycles = NB_CYCLES;
 
     if (CFG.SuperFX)
