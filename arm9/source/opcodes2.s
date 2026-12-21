@@ -719,6 +719,8 @@ CPU_LoopAddress:		  .word	0
 @ GSU run between lines). Only these loops, where a pass has no side effect:
 @       LDA addr            / conditional branch to the LDA
 @       LDA addr / AND #n   / conditional branch to the LDA   (or CMP #n)
+@ or the same with BIT addr instead of LDA addr (it only sets flags), as in the
+@ loop of Yoshi's Island that waits for the GSU: BIT $3030 / BNE.
 @ with addr in the first 8 KB of a bank (work RAM), or $3030 (GSU status).
 @ Other registers are left alone: the APU ports and the H/V counters can change
 @ during a line.
@@ -744,6 +746,7 @@ WaitLoopCheck:
     movne   pc, r2
 1:
     cmp     r1, #0xA5
+    cmpne   r1, #0x24               @ BIT dp
     movne   pc, r2
     cmp     SnesD, #0x1F000000      @ D in the high half
     movhs   pc, r2
@@ -754,6 +757,7 @@ WaitLoopCheck:
     movne   pc, r2
 2:
     cmp     r1, #0xAD
+    cmpne   r1, #0x2C               @ BIT abs
     movne   pc, r2
     ldrb    r1, [SnesPC, #2]
     cmp     r1, #0x20
