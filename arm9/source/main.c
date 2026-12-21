@@ -232,6 +232,7 @@ void readOptionsFromConfig(char *section)
 	//CFG.MapExtMem = get_config_int(section, "MapExtMem", CFG.MapExtMem);
 	
 	CFG.EnableSRAM = get_config_int(section, "EnableSRAM", CFG.EnableSRAM);
+	CFG.ShowSpeed = get_config_int(section, "ShowSpeed", CFG.ShowSpeed);
 }
 
 void saveOptionsToConfig(char *section)

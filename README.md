@@ -49,6 +49,7 @@ snemul.cfg:
 	It's automatically generated if missing as well kept persistently in the filesystem's SD: root.
 	Optionally, you can rebuild it from the "Options" tab, (overwriting the older one) through the button "Config: Reset now" anytime.
 	This, because an invalid snemul.cfg may cause known games to not boot anymore, so you can rebuild it anytime without requiring a PC.
+	ShowSpeed = 1 in the [Global] section shows the emulation speed (in %) at the bottom left of the main menu.
 
 #################################################################################################
 Changelog:

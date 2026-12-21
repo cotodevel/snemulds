@@ -224,20 +224,28 @@ int	PPU_fastDMA_2118_1(int offs, int bank, int len)
 		{
 			// Very fast DMA mode 1!!!!
 //			fprintf(SNES.flog,"Very fast!");
-			memcpy(SNESC.VRAM+((PPU_PORT[0x16]<<1)&0xFFFF), ptr, len);
-			for (i = 0; i < len; i += 2)
+			/* Like the $2118/$2119 writes, only data that changes
+			   invalidates the converted tiles and maps: games often send
+			   the same map again every frame. */
+			uint8 *dst = SNESC.VRAM+((PPU_PORT[0x16]<<1)&0xFFFF);
+			for (i = 0; i < len; i += 16)
 			{
-				if ((i & 15) == 0) 
+				int n = (len - i < 16) ? len - i : 16;
+				if (memcmp(dst+i, ptr+i, n) != 0)
+				{
 					check_tile();
-				PPU_PORT[0x16]++;
+					memcpy(dst+i, ptr+i, n);
+				}
+				PPU_PORT[0x16] += (n+1) >> 1;
 			}
 			return offs+len;
 		}
 		for (i = 0; i < len; i+=2)
 		{
-//			if ((i & 15) == 0) 
-				check_tile();			
-			SNESC.VRAM[(PPU_PORT[0x16]<<1)&0xFFFF] = ptr[i];   
+			if (SNESC.VRAM[(PPU_PORT[0x16]<<1)&0xFFFF] != ptr[i] ||
+			    SNESC.VRAM[((PPU_PORT[0x16]<<1)+1)&0xFFFF] != ptr[i+1])
+				check_tile();
+			SNESC.VRAM[(PPU_PORT[0x16]<<1)&0xFFFF] = ptr[i];
 			SNESC.VRAM[((PPU_PORT[0x16]<<1)+1)&0xFFFF] = ptr[i+1];
 			if (!GFX.FS_incr) {
 				PPU_PORT[0x16] += GFX.SC_incr;
@@ -258,7 +266,7 @@ int	PPU_fastDMA_2118_1(int offs, int bank, int len)
 	{
 		for (i = 0; i < len; i+=2)
 		{
-//			if ((i & 15) == 0) 
+			if (SNESC.VRAM[(PPU_PORT[0x16]<<1)&0xFFFF] != ptr[i])
 				check_tile();
 			SNESC.VRAM[(PPU_PORT[0x16]<<1)&0xFFFF] = ptr[i];
 			PPU_PORT[0x16] += GFX.SC_incr;
@@ -272,8 +280,10 @@ int	PPU_fastDMA_2118_1(int offs, int bank, int len)
 						PPU_PORT[0x16] -= 8*GFX.FS_incr-1;
 				}
 			}
+			if (SNESC.VRAM[((PPU_PORT[0x16]<<1)+1)&0xFFFF] != ptr[i+1])
+				check_tile();
 			SNESC.VRAM[((PPU_PORT[0x16]<<1)+1)&0xFFFF] = ptr[i+1];
-		} 
+		}
 	}
 	return offs+len;
 }

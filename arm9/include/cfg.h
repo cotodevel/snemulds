@@ -42,6 +42,8 @@ struct s_cfg
 
   int	Debug, Debug2;
 
+  int	ShowSpeed;	/* snemul.cfg ShowSpeed = 1: speed at the bottom of the menu screen */
+
   int	EnableSRAM;
 
   int	InterleavedROM;
