@@ -2120,7 +2120,7 @@ void renderMode3(MODE_1, MODE_2)
   }
 }
 
-// FIXME: in mode 0 each BG should have its own palettes (todo/T025)
+// FIXME: in mode 0 each BG should have its own palettes
 void PPU_RenderLineMode1(uint32 NB_BG, uint32 MODE_1, uint32 MODE_2, uint32 MODE_3, uint32 MODE_4, 
 						 t_GFX_lineInfo *l)
 {

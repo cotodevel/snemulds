@@ -30,7 +30,7 @@ GNU General Public License for more details.
 #include "superfx_glue.h"
 
 /* Buffer for the SPC block. SuperFX games (TWL mode) use the scratch area
-   next to the GSU RAM: a 66 KiB heap block could reach the ROM (todo/T002). */
+   next to the GSU RAM: a 66 KiB heap block could reach the ROM. */
 static u8 *snapshot_spc_buffer(void)
 {
 	if (CFG.SuperFX)

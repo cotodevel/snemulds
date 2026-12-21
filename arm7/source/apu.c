@@ -53,14 +53,14 @@ typedef char apuGuardOffsetCheck[__builtin_offsetof(struct sIPCSharedTGDSSpecifi
 // Runs the SPC for a time slice. Between two slices the ARM7 sleeps, and an
 // interrupt can stop it for long, while the 65816 goes on. A sound driver
 // counts on its next few instructions being done before the SNES reacts to a
-// port write, e.g. Super Bomberman 5 (todo/T014):
+// port write, e.g. Super Bomberman 5:
 //   MOV $F4,$F4     acknowledge
 //   MOV A,$F5       "more data?", before the SNES reuses $2141 for the data
 // So PORT_GUARD_CYCLES SPC cycles run right after a port write, with the
 // interrupts off, even if the slice has to be longer (the next one is shorter).
 // The ARM9 does not write a port meanwhile (APU_wait_guard in arm9
 // core.c): Terranigma acknowledges a byte, then reads it, and the next one was
-// already there (todo/T033).
+// already there.
 void ApuRun(uint32 cycles) {
 	ApuExecute(cycles);
 	while (apuPortGuard.active != 0) {
@@ -156,7 +156,7 @@ void ApuReset(u32 inApuCacheSamples, bool inApuCacheSamplesTWLMode, u32 * inSave
 	memset(APU_MEM + 0xF0, 0, 0x10);
 	// Bit 7: the IPL ROM is mapped at $FFC0-$FFFF, writes go to the RAM under it.
 	// Without it an upload that goes up to $FFFF overwrites the IPL loop that
-	// receives it (Super Metroid, todo/T024). See ApuPrepareStateAfterReload.
+	// receives it (Super Metroid). See ApuPrepareStateAfterReload.
 	APU_MEM[APU_CONTROL_REG] = 0x80;
 	
     ApuSetShowRom();

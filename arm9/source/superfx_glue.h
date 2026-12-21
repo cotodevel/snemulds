@@ -35,7 +35,7 @@ extern "C" {
 /* Scratch area, TWL mode only: in the upper part of the 16 MiB main RAM (not
    cached), which SnemulDS does not use for LoROM games. Used instead of the
    heap for large temporary buffers (save states), as the heap can reach
-   the ROM (see todo/T002). */
+   the ROM. */
 #define SUPERFX_SCRATCH_ADDRESS ((uint8 *)(0x02D20000))
 #define SUPERFX_SCRATCH_SIZE    (128 * 1024)
 

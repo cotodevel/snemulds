@@ -5,9 +5,10 @@ C, with the test suite that validates it. It is meant to replace the old
 SuperFX module of SNEmul (whose glue is still present, disabled, in
 `arm9/source/snes.c` and `core.c`).
 
-**Status (2026-12-18)**: the C core is complete and passes all its tests on
-a PC. It is **not** wired into the emulator, has never run on a DS and has
-never run a real game. Nothing outside this directory was modified.
+**Status**: the C core is complete and passes all its tests on a PC. It is
+wired into the emulator (`arm9/source/superfx_glue.c`, `gsu_ds.c`): Yoshi's
+Island is playable in TWL (DSi) mode. Tests of the emulator itself, with
+games: [tools/autotest](../tools/autotest/README.md).
 
 | File | |
 |---|---|

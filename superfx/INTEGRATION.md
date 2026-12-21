@@ -1,7 +1,7 @@
 # Wiring the GSU core into SNEmulDS
 
-Nothing in `arm9/` has been changed. This note describes what has to be
-done to plug `gsu.c` in; none of it has been built or run on a DS yet.
+This note was written before the core was plugged in: it describes what had
+to be done. The result is `arm9/source/superfx_glue.c` and `gsu_ds.c`.
 
 ## 1. What the core needs
 

@@ -1576,7 +1576,7 @@ __attribute__((section(".itcm")))
 void	W2180(uint32 addr, uint32 value)
 {
 #ifdef SNEMULDS_AUTOTEST
-      /* T011: who writes WRAM $0060-$0077? */
+      /* who writes WRAM $0060-$0077? (Yoshi's Island sound queue) */
       if (PPU_PORT[0x82] == 0 && (PPU_PORT[0x83]&1) == 0 && PPU_PORT[0x81] >= 0x60 && PPU_PORT[0x81] < 0x78)
         autotest_log("WATCH W2180 $%02X = %02X line %d", PPU_PORT[0x81], value, SNES.V_Count);
 #endif

@@ -435,7 +435,7 @@ bool loadROM(char *name, int confirm){
 		*(u32*)0x04004008 = SFGEXT9;
 		ROM_MAX_SIZE = ROM_MAX_SIZE_TWLMODE;
 		//The newlib heap grows up to the end of the cached 4M EWRAM and reached
-		//0x020F0000 when saving states (ticket T002): it overwrote the ROM.
+		//0x020F0000 when saving states: it overwrote the ROM.
 		//GSU ROMs are 2M at most: 0x02180000-0x02380200 stays in the cached
 		//region (MPU region 7) and doubles the heap headroom.
 		ROM = (char *)0x02180000;
@@ -770,7 +770,7 @@ int main(int argc, char ** argv){
 	/* That command is not waited for, and the TGDS FIFO handler always reads two
 	   words: if it is still in its loop when only the first word of the next
 	   command is there, both halves are dropped and the ARM9 waits forever
-	   (white screen at boot, ticket T023). Let the ARM7 finish first. */
+	   (white screen at boot). Let the ARM7 finish first. */
 	{
 		uint32 * fifomsg = (uint32 *)&((struct sIPCSharedTGDS *)TGDSIPCStartAddress)->fifoMesaggingQueueSharedRegion[0];
 		int tries = 100000;

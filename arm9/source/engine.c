@@ -227,7 +227,7 @@ int initSNESEmpty(bool * firstTime, u32 inApuCacheSamples, bool inApuCacheSample
 
 /* The drawing takes up to 10 ms, during which the 65816 stands still. If it was
    talking with the SPC, the SPC has to wait as well: it would go on and replace
-   an answer that the game has not read yet (Ultima VI, todo/T029). */
+   an answer that the game has not read yet (Ultima VI). */
 static __attribute__((noinline)) void draw_frame(void)
 {
 	if (APU_port_lines)

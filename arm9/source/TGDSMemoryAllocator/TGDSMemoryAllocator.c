@@ -74,7 +74,7 @@ struct AllocatorInstance * getWoopsiSDKToolchainGenericDSMultibootMemoryAllocato
 	customMemoryAllocator->memoryToAllocate = (480*1024); //240K of free memory :(, this means GUI won't segfault now but ROM probably will (3MB or less) and will require a reload everytime GUI is tweaked
 	//The ROM of most games is loaded at a fixed address (mem_init_paging():
 	//0x020F0000, 0x020E5000 for a few), and the newlib heap (fopen, printf...)
-	//starts right after this pool: both must end below the ROM (ticket T002).
+	//starts right after this pool: both must end below the ROM.
 	//About 200K of the 480K pool were still free once a game runs; the newlib
 	//heap used about 76K more after the pool.
 	{

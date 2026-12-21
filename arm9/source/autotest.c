@@ -35,7 +35,7 @@ GNU General Public License for more details.
  *                       line: replay of a recorded session
  *   reboots 40 130      reset the game every 130 frames, 40 times, each time
  *                       after a slightly longer wait: finds boots that hang
- *                       depending on the timing (ticket T014). A boot with
+ *                       depending on the timing. A boot with
  *                       an empty VRAM gets three times longer. Prints
  *                       "REBOOT <n> frame <f> vram <sum> ..." before each
  *                       reset and
@@ -43,7 +43,7 @@ GNU General Public License for more details.
  *   1500 end            print "AUTOTEST end" (the host stops the run)
  *
  * Recording: during any scripted run, each change of the real joypad is
- * printed as "INPUT <frame> <hex>" (tools/rec2script.py turns a log into a
+ * printed as "INPUT <frame> <hex>" (tools/autotest/py/rec2script.py turns a log into a
  * replay script), and every 60 frames "HASH <frame> <wram> <vram>" gives
  * checksums of the SNES WRAM and VRAM, to find where a replay diverges.
  * A replay without shots matches the recorded session exactly (from a
@@ -95,7 +95,7 @@ static int    nb_events;
 /* "keys" lines of a replay are read from the script while the game runs,
    not stored: a replay has thousands of them, and the heap and the static
    data must not grow, the ROM of most games is loaded at a fixed address
-   ~500 KB after their end (ticket T002). */
+   ~500 KB after their end. */
 static FILE  *pad_file;
 static uint32 pad_frame, pad_keys;    /* next "keys" line */
 static int    pad_ok;
@@ -133,7 +133,8 @@ static int    reboots, reboot_frames, reboot_count;
  * REC_SLOTS slots in unused TWL EWRAM gets the SNES sprite state (OAM, the
  * two OBJ name tables) and the DS one (OAM, OBJ tiles). DS L+R held
  * together freezes the emulation, so the last frames can be read with gdb
- * (tools/gdb_rec.gdb). Debug only: TWL mode, nothing else uses that RAM.
+ * (REC_BASE, REC_SLOTS slots of REC_SIZE bytes). Debug only: TWL mode,
+ * nothing else uses that RAM.
  */
 #define REC_BASE   ((uint8 *)0x02D40000)
 #define REC_SLOTS  32
@@ -431,7 +432,7 @@ void autotest_frame(void)
 		             SNESC.RAM[0x57]);
 	{
 		/* Watch WRAM $0071: in a normal level only cutscene code writes it;
-		   non-zero blocks message boxes (ticket T011). */
+		   non-zero blocks message boxes (Yoshi's Island). */
 		static uint32 last71;
 		uint32 v = SNESC.RAM[0x71] | (SNESC.RAM[0x72] << 8);
 		if (v != last71)
@@ -534,7 +535,7 @@ void autotest_input(uint32 pad)
 	}
 	if (frame == 1 || frame == 60)
 	{
-		/* ticket T002: where the heap ends against the ROM */
+		/* where the heap ends against the ROM: they must not overlap */
 		void *probe = malloc(16);
 		autotest_log("BOOT frame %lu rom %08lX heap %08lX sum %08lX pc %02X:%04X xmem free %lu",
 		             (unsigned long)frame, (unsigned long)(uint32)SNESC.ROM,
@@ -563,7 +564,7 @@ static void state_file(char *out)
 }
 
 /* Debug: checksum of the first 256 KB of the ROM image, to catch heap
-   allocations that overlap it (ticket T002). */
+   allocations that overlap it. */
 static uint32 rom_sum(void)
 {
 	const uint32 *p = (const uint32 *)SNESC.ROM;
@@ -582,7 +583,7 @@ void autotest_idle(void)
 	if (!active)
 		return;
 	/* Files without the SPC need the sound driver of the game to be there
-	   already (T011, T012): load only after the first frames. */
+	   already: load only after the first frames. */
 	if (load_slot >= 0 && frame >= LOAD_AFTER_FRAMES)
 	{
 		int ok;
