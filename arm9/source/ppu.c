@@ -157,6 +157,19 @@ int		BG1AllHigh = 0;
 int		BG2Front = 0;
 static uint32	Mode0Rows[2][2], Mode0RowsLast[2][2];	/* [bg][rows 0-31, 32-63] */
 
+/* BG modes of the lines (bit n: mode n), this frame and the last one */
+static uint32	ModesNow, ModesLast;
+
+/* Mode 0: BG1 takes the DS palettes 8-15 (see PPU_set_layout), unless the
+   frame has lines of modes 1-6 too: they show the same BG1 map with the
+   palettes 0-7 (Yoshi's Island, Nintendo screen: mode 1 between mode 0
+   lines). The map is then drawn as for mode 1 whatever the mode of the
+   draw. */
+static inline int BG1_pal8(int bg, int bg_mode)
+{
+	return (bg == 0 && bg_mode == 2 && !((ModesNow | ModesLast) & 0x7E)) ? 8 : 0;
+}
+
 /* DS map that draw_plane_body fills, when not the BG's own map (BG3 split). */
 static uint16 *BG3DrawTarget = NULL;
 
@@ -894,7 +907,7 @@ static uint16 *PPU_plane_tiles(int bg)
 static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
 {
   /* mode 0: BG1 takes the DS palettes 8-15, see PPU_set_layout() */
-  int		pal1 = (bg == 0 && bg_mode == 2) ? 8 : 0;
+  int		pal1 = BG1_pal8(bg, bg_mode);
   int		i, j, map_address;
   int		tilenb, f, p;  	
   uint16	*map_ptr;
@@ -1488,7 +1501,7 @@ void	draw_plane(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
 
 void	draw_plane_withpriority(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
 {
-  int		pal1 = (bg == 0 && bg_mode == 2) ? 8 : 0;	/* see PPU_set_layout() */
+  int		pal1 = BG1_pal8(bg, bg_mode);
   int		i, map_address;
   int		tilenb, f, p, pr;  	
   uint16	*map_ptr;
@@ -2102,8 +2115,11 @@ static inline void mode0_rows_line(void)
 	{
 		memcpy(Mode0RowsLast, Mode0Rows, sizeof(Mode0Rows));
 		memset(Mode0Rows, 0, sizeof(Mode0Rows));
+		ModesLast = ModesNow;
+		ModesNow = 0;
 	}
 	last = SNES.V_Count;
+	ModesNow |= 1 << (PPU_PORT[0x05]&7);
 	if ((PPU_PORT[0x05]&7) != 0)
 		return;
 	for (bg = 0; bg < 2; bg++)
@@ -2192,6 +2208,15 @@ void renderMode1(NB_BG, MODE_1, MODE_2, MODE_3, MODE_4)
    BG3_maps_check();
    if (CFG.LayersConf == 0 && CFG.TilePriorityBG == -1)
      BG2Front_update();
+   {
+     /* the palettes of the BG1 map change (BG1_pal8): draw it again */
+     static int pal8;
+     int now = BG1_pal8(0, PPU_get_bgmode(PPU_PORT[0x05]&7, 0));
+
+     if (now != pal8)
+       GFX.map_def[GFX.map_slot[0]] &= ~1;
+     pal8 = now;
+   }
 
    SB = Layers_shown()&CFG.BG_Layer&((1<<NB_BG)-1);
    
