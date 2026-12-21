@@ -550,42 +550,36 @@ void check_tile()
   	add_tile_4(tilebase, (addr-tilebase)/32);
   	return;  	
   }*/
-#if 1
+  /* The tile is queued for PPU_updateCache() in every DS zone that holds its
+     8 KB block, one entry per BG, whatever its depth (mode 0 has four 2 bit
+     BGs, a BG can keep an entry from an earlier mode). The flags may stay only
+     when all of them are queued: a zone left out kept the old tile, which a
+     game sending the same data again every frame used to hide. */
   if ((GFX.tiles_def[addr/8192]>>4) != 0)
   {
-  	//int tilezone = (GFX.tiles_def[addr/8192]>>4)-1;
-  	t_TileZone	*tilezone1;
-  	t_TileZone	*tilezone2;
-  	t_TileZone	*tilezone3;
-  	int			leave = 0;
-  	  	
-  	tilezone1 = SNESToDS_TileAddress[((addr>>13)<<2)+0];  	
-  	if (tilezone1)
+  	t_TileZone	*seen[4];
+  	int			n = 0, leave = 1, bg, k;
+
+  	for (bg = 0; bg < 4; bg++)
   	{
-  		if (tilezone1->depth == 4)
-  			leave = PPU_AddTile4InCache(tilezone1, addr);
-  			
-  	}
-  	tilezone2 = SNESToDS_TileAddress[((addr>>13)<<2)+1];
-  	if (tilezone2 && tilezone2 != tilezone1)
-  	{
-  		if (tilezone2->depth == 2)
-  			leave = PPU_AddTile2InCache(tilezone2, addr);
+  		t_TileZone *tz = SNESToDS_TileAddress[((addr>>13)<<2)+bg];
+  		if (!tz)
+  			continue;
+  		for (k = 0; k < n && seen[k] != tz; k++)
+  			;
+  		if (k < n)
+  			continue;
+  		seen[n++] = tz;
+  		if (tz->depth == 2)
+  			leave &= PPU_AddTile2InCache(tz, addr);
+  		else if (tz->depth == 4)
+  			leave &= PPU_AddTile4InCache(tz, addr);
   		else
-  		if (tilezone2->depth == 4)
-  			leave = PPU_AddTile4InCache(tilezone2, addr);
+  			leave = 0;	/* 256 colors: not queued, converted again when drawn */
   	}
-  	tilezone3 = SNESToDS_TileAddress[((addr>>13)<<2)+2];
-  	if (tilezone3 && tilezone3 != tilezone2)
-  	{
-  		if (tilezone3->depth == 2)
-  			leave = PPU_AddTile2InCache(tilezone3, addr);  		
-  	}
-  	// FIXME: 256 colors not handled here yet
-  	if (leave)
-  		return;  	  	
+  	if (n && leave)
+  		return;
   }
-#endif
   GFX.tiles2b_def[addr/16] = 0;
   GFX.tiles4b_def[addr/32] = 0;
   GFX.tiles8b_def[addr/64] = 0;
@@ -621,13 +615,15 @@ void	PPU_updateCache()
 	{
 		int addr = ToUpdate4b[i]*32;
 		GFX.tiles4b_def[ToUpdate4b[i]] = 0;
-		tilezone1 = SNESToDS_TileAddress[((addr>>13)<<2)+0];
-		if (tilezone1 && tilezone1->depth == 4 && ((addr-tilezone1->base)&0xFFFF)/32 < 1024)
-			add_tile_4(tilezone1->base, tilezone1->DSVRAMAddress, ((addr-tilezone1->base)&0xFFFF)/32);
-		tilezone2 = SNESToDS_TileAddress[((addr>>13)<<2)+1];
-		if (tilezone1 != tilezone2 && 
-		    tilezone2 && tilezone2->depth == 4 && ((addr-tilezone2->base)&0xFFFF)/32 < 1024)
-			add_tile_4(tilezone2->base, tilezone2->DSVRAMAddress, ((addr-tilezone2->base)&0xFFFF)/32);
+		int bg;
+		/* every BG, as check_tile() queues them all */
+		for (bg = 0, tilezone1 = NULL; bg < 4; bg++, tilezone1 = tilezone2)
+		{
+			tilezone2 = SNESToDS_TileAddress[((addr>>13)<<2)+bg];
+			if (tilezone1 != tilezone2 && 
+			    tilezone2 && tilezone2->depth == 4 && ((addr-tilezone2->base)&0xFFFF)/32 < 1024)
+				add_tile_4(tilezone2->base, tilezone2->DSVRAMAddress, ((addr-tilezone2->base)&0xFFFF)/32);
+		}
 			
 	}
 	for (i = 0; i < NeedUpdate2b; i++)
