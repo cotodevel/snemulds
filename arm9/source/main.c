@@ -233,6 +233,7 @@ void readOptionsFromConfig(char *section)
 	
 	CFG.EnableSRAM = get_config_int(section, "EnableSRAM", CFG.EnableSRAM);
 	CFG.ShowSpeed = get_config_int(section, "ShowSpeed", CFG.ShowSpeed);
+	CFG.SuperFXFrameSkip = get_config_int(section, "SuperFXFrameSkip", CFG.SuperFXFrameSkip) & 3;
 }
 
 void saveOptionsToConfig(char *section)

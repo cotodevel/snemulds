@@ -236,6 +236,39 @@ static __attribute__((noinline)) void draw_frame(void)
 	SNEMULDS_IPC->APU_HOLD = 0;
 }
 
+/* SuperFXFrameSkip = N (snemul.cfg): after a drawn SNES frame, the next N are
+   not drawn at all, neither their lines nor the screen. A Star Fox 3D picture
+   takes 3 SNES frames: it goes to VRAM in two DMAs of 10.5 KB on two frames,
+   the third one has none. The drawing is put off while a frame has sent a lot
+   to VRAM, so that a picture is never shown half sent: with N = 2 the drawn
+   frame settles on the one without a DMA, and every picture is shown. */
+static int	FrameLines = 1;		/* the lines of this frame are drawn */
+static int	FrameSkipLeft;	/* frames still not drawn */
+static int	FrameDelays;	/* drawing put off since the last one */
+
+static __attribute__((noinline)) int frame_skip_end(void)
+{
+	int	big = DMA_vram_bytes >= 4096;
+	int	skip = CFG.SuperFX ? CFG.SuperFXFrameSkip : 0;
+
+	DMA_vram_bytes = 0;
+	if (!FrameLines)
+	{
+		if (--FrameSkipLeft <= 0)
+			FrameLines = 1;
+		return 0;
+	}
+	if (skip && big && FrameDelays < skip)
+	{
+		FrameDelays++;		/* the lines of the next frame are drawn instead */
+		return 0;
+	}
+	FrameDelays = 0;
+	FrameSkipLeft = skip;
+	FrameLines = !skip;
+	return 1;
+}
+
 __attribute__((section(".itcm")))
 int go()
 {
@@ -328,7 +361,9 @@ int go()
       SNES.HDMA_line++;
 
       // draw line
-      if (CFG.Scaled)
+      if (!FrameLines)
+    	  ;
+      else if (CFG.Scaled)
     	  PPU_line_render_scaled();
       else
     	  PPU_line_render();
@@ -353,7 +388,8 @@ int go()
 //      memset(GFX.tiles_ry,8,4);
 /*      if (GFX.frame_d && (CFG.BG_Layer & 0x10))
         draw_sprites();*/
-      draw_frame();
+      if (frame_skip_end())
+        draw_frame();
       PPU_scroll_flush();
       SNES.HDMA_line = 0;
       PPU_PORT[0x02] = GFX.Old_SpriteAddress;

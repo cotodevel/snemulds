@@ -290,6 +290,7 @@ int	PPU_fastDMA_2118_1(int offs, int bank, int len)
 
 /* Whole lines of a general DMA that the 65816 still has to wait, see go(). */
 uint32	DMA_stall_lines;
+uint32	DMA_vram_bytes;		/* sent to VRAM by DMA in this frame, see go() */
 
 void DMA_transfert(uchar port)
 {
@@ -318,6 +319,8 @@ void DMA_transfert(uchar port)
      lines 10-122 delayed the mode 7 switch from line 118 to 194 */
   ADD_CYCLES (DMA_len % NB_CYCLES);
   DMA_stall_lines += DMA_len / NB_CYCLES;
+  if ((PPU_port & ~1) == 0x2118)
+	  DMA_vram_bytes += DMA_len;
 
   if (CFG.FastDMA && PPU_port == 0x2118 && DMA_info == 1)
   {
