@@ -173,8 +173,13 @@ static inline int BG1_pal8(int bg, int bg_mode)
 /* DS map that draw_plane_body fills, when not the BG's own map (BG3 split). */
 static uint16 *BG3DrawTarget = NULL;
 
-uint16		ToUpdate2b[100];
-uint16		ToUpdate4b[100];
+/* Tiles changed since the last drawing, one entry each (flag 0x80 of the
+   tile): room for every tile of the 64 KB of VRAM, so that the queue never
+   overflows. It held 100: Star Fox changes about 670 tiles per picture, the
+   overflow cleared their marks and the plane was drawn again (its 1024 map
+   entries, and the tiles again). */
+uint16		ToUpdate2b[0x10000/16];
+uint16		ToUpdate4b[0x10000/32];
 
 int	PPU_get_bgmode(int mode, int bg)
 {
@@ -510,7 +515,7 @@ int		PPU_AddTile2InCache(t_TileZone *tilezone, int addr)
   	  	{
   	  		ToUpdate2b[NeedUpdate2b] = addr/16;
   	  		GFX.tiles2b_def[addr/16] |= 0x80;
-	  	  	if (++NeedUpdate2b >= 100)
+	  	  	if (++NeedUpdate2b >= (int)(sizeof(ToUpdate2b)/sizeof(ToUpdate2b[0])))
 	  	  	{
   		  		GFX.tiles_def[addr/8192] = 0; // Flush all
   		  		NeedFlush2b = 1;
@@ -530,7 +535,7 @@ int		PPU_AddTile4InCache(t_TileZone *tilezone, int addr)
   	  	{
   	  		ToUpdate4b[NeedUpdate4b] = addr/32;
   	  		GFX.tiles4b_def[addr/32] |= 0x80;
-	  	  	if (++NeedUpdate4b >= 100)
+	  	  	if (++NeedUpdate4b >= (int)(sizeof(ToUpdate4b)/sizeof(ToUpdate4b[0])))
 	  	  	{
   		  		GFX.tiles_def[addr/8192] = 0; // Flush all
   		  		NeedFlush4b = 1;
@@ -571,51 +576,35 @@ void check_tile()
   	add_tile_4(tilebase, (addr-tilebase)/32);
   	return;  	
   }*/
-  /* The tile is queued for PPU_updateCache() in every DS zone that holds its
-     8 KB block, one entry per BG, whatever its depth (mode 0 has four 2 bit
-     BGs, a BG can keep an entry from an earlier mode). The flags may stay only
-     when all of them are queued: a zone left out kept the old tile, which a
-     game sending the same data again every frame used to hide. */
+  /* The tile is queued for PPU_updateCache(), which converts it in every DS
+     zone that holds it, whatever its depth (mode 0 has four 2 bit BGs, a zone
+     can stay from an earlier mode or base). The zones are found by their
+     range, not by the slots of the block, one per BG: Star Fox shows its 3D
+     picture from $0000 or from $6000 by turns, both zones hold the 8 KB at
+     $6000, and the slots name only the last one. The flags may stay only when
+     the tile is queued. */
   if ((GFX.tiles_def[addr/8192]>>4) != 0)
   {
-  	t_TileZone	*seen[4];
-  	int			n = 0, leave = 1, bg, k;
+  	int		need2 = 0, need4 = 0, leave = 1, k;
 
-  	for (bg = 0; bg < 4; bg++)
-  	{
-  		t_TileZone *tz = SNESToDS_TileAddress[((addr>>13)<<2)+bg];
-  		if (!tz)
-  			continue;
-  		for (k = 0; k < n && seen[k] != tz; k++)
-  			;
-  		if (k < n)
-  			continue;
-  		seen[n++] = tz;
-  		if (tz->depth == 2)
-  			leave &= PPU_AddTile2InCache(tz, addr);
-  		else if (tz->depth == 4)
-  			leave &= PPU_AddTile4InCache(tz, addr);
-  		else
-  			leave = 0;	/* 256 colors: not queued, converted again when drawn */
-  	}
-  	/* Another zone may hold the tile too, with another base: Star Fox shows
-  	   its 3D picture from $0000 or from $6000 by turns, the 8 KB at $6000
-  	   are in both zones, and the slots of the block name only the last one.
-  	   The other copy stayed as it was (a piece of an older picture, one
-  	   picture in two): the flags are cleared instead. */
-  	for (k = 2; k < 8 && leave; k++)
+  	for (k = 2; k < 8; k++)
   	{
   		t_TileZone *tz = &TileZones[k];
-  		int s;
 
   		if (!tz->depth || (uint32)((addr - tz->base) & 0xFFFF) >= (uint32)tz->depth * 8192)
   			continue;
-  		for (s = 0; s < n && seen[s] != tz; s++)
-  			;
-  		if (s == n)
-  			leave = 0;
+  		if (tz->depth == 2)
+  			need2 = 1;
+  		else if (tz->depth == 4)
+  			need4 = 1;
+  		else
+  			leave = 0;	/* 256 colors: not queued, converted again when drawn */
   	}
-  	if (n && leave)
+  	if (need2)
+  		leave &= PPU_AddTile2InCache(NULL, addr);
+  	if (need4)
+  		leave &= PPU_AddTile4InCache(NULL, addr);
+  	if ((need2 | need4) && leave)
   		return;
   }
   GFX.tiles2b_def[addr/16] = 0;
@@ -646,36 +635,33 @@ void	PPU_updateCache()
 		NeedFlush2b = NeedUpdate2b = 0;
 	}
 
-  	t_TileZone	*tilezone1;
-  	t_TileZone	*tilezone2;
-
+	/* in every zone that holds the tile, as check_tile() queues it */
 	for (i = 0; i < NeedUpdate4b; i++)
 	{
-		int addr = ToUpdate4b[i]*32;
+		int addr = ToUpdate4b[i]*32, k;
+
 		GFX.tiles4b_def[ToUpdate4b[i]] = 0;
-		int bg;
-		/* every BG, as check_tile() queues them all */
-		for (bg = 0, tilezone1 = NULL; bg < 4; bg++, tilezone1 = tilezone2)
+		for (k = 2; k < 8; k++)
 		{
-			tilezone2 = SNESToDS_TileAddress[((addr>>13)<<2)+bg];
-			if (tilezone1 != tilezone2 && 
-			    tilezone2 && tilezone2->depth == 4 && ((addr-tilezone2->base)&0xFFFF)/32 < 1024)
-				add_tile_4(tilezone2->base, tilezone2->DSVRAMAddress, ((addr-tilezone2->base)&0xFFFF)/32);
+			t_TileZone *tz = &TileZones[k];
+			uint32 n = ((addr - tz->base) & 0xFFFF) / 32;
+
+			if (tz->depth == 4 && n < 1024)
+				add_tile_4(tz->base, tz->DSVRAMAddress, n);
 		}
-			
 	}
 	for (i = 0; i < NeedUpdate2b; i++)
 	{
-		int addr = ToUpdate2b[i]*16;
+		int addr = ToUpdate2b[i]*16, k;
+
 		GFX.tiles2b_def[ToUpdate2b[i]] = 0;
-		int bg;
-		/* every BG: in mode 0 all four have 4 colors */
-		for (bg = 0, tilezone1 = NULL; bg < 4; bg++, tilezone1 = tilezone2)
+		for (k = 2; k < 8; k++)
 		{
-			tilezone2 = SNESToDS_TileAddress[((addr>>13)<<2)+bg];
-			if (tilezone1 != tilezone2 && 
-			    tilezone2 && tilezone2->depth == 2 && ((addr-tilezone2->base)&0xFFFF)/16 < 1024)
-				add_tile_2(tilezone2->base, tilezone2->DSVRAMAddress, ((addr-tilezone2->base)&0xFFFF)/16);
+			t_TileZone *tz = &TileZones[k];
+			uint32 n = ((addr - tz->base) & 0xFFFF) / 16;
+
+			if (tz->depth == 2 && n < 1024)
+				add_tile_2(tz->base, tz->DSVRAMAddress, n);
 		}
 	}
 	
@@ -2535,8 +2521,8 @@ void PPU_reset()
   
   NeedUpdate2b = NeedUpdate4b = NeedFlush2b = NeedFlush4b = 0;
 
-  memset(ToUpdate2b, 0, 100);
-  memset(ToUpdate4b, 0, 100);
+  memset(ToUpdate2b, 0, sizeof(ToUpdate2b));
+  memset(ToUpdate4b, 0, sizeof(ToUpdate4b));
   
   GFX.spr_bank = 0;	
 }

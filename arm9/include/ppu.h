@@ -107,8 +107,8 @@ extern int			NeedFlush4b;
 extern t_TileZone	TileZones[8];
 extern uint32		Mode7TileZone;
 extern t_TileZone	*SNESToDS_TileAddress[8*4];
-extern uint16		ToUpdate2b[100];
-extern uint16		ToUpdate4b[100];
+extern uint16		ToUpdate2b[0x10000/16];
+extern uint16		ToUpdate4b[0x10000/32];
 
 extern int	PPU_get_bgmode(int mode, int bg);
 extern int	PPU_get_tile_address(int tile_address, int bg_mode);
