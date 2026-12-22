@@ -38,6 +38,13 @@ GNU General Public License for more details.
 @-------------------------------------------------------------------
 @ Decoder Table 
 @-------------------------------------------------------------------
+@ Every instruction reads its two handlers here: 2 KB for each state of the
+@ M and X flags. The tables for 16 bit index registers are in the DTCM, they
+@ missed the 4 KB data cache the most; there is no room there for the others.
+    .section    .dtcm, "aw", %progbits
+    .align 2
+DecoderTables:                              @ by the M and X flags
+    .long m0x0Decoder, m0x1Decoder, m1x0Decoder, m1x1Decoder
 m0x0Decoder:
     .long BRK_m0x0,S_28,      ORA_m0x0,DXI_26,    COP_m0x0,S_28,      ORA_m0x0,DS_24,     TSB_m0x0,D_25,      ORA_m0x0,D_23,      ASL_m0x0,D_25,      ORA_m0x0,DIL_26     
     .long PHP_m0x0,PHP_m0x0,  ORA_m0x0I,ORA_m0x0I,ASLA_m0x0,ASLA_m0x0,PHD_m0x0,PHD_m0x0,  TSB_m0x0,A_36W,     ORA_m0x0,A_34,      ASL_m0x0,A_36W,     ORA_m0x0,AL_45      
@@ -72,6 +79,8 @@ m0x0Decoder:
     .long INX_m0x0,INX_m0x0,  SBC_m0x0I,SBC_m0x0I,NOP_m0x0,NOP_m0x0,  XBA_m0x0,XBA_m0x0,  CPX_m0x0,A_34,      SBC_m0x0,A_34,      INC_m0x0,A_36W,     SBC_m0x0,AL_45      
     .long BEQ_m0x0,BEQ_m0x0,  SBC_m0x0,DIY_25,    SBC_m0x0,DI_25,     SBC_m0x0,DSIY_27,   PEA_m0x0,PEA_m0x0,  SBC_m0x0,DX_24,     INC_m0x0,DX_26,     SBC_m0x0,DILY_26    
     .long SED_m0x0,SED_m0x0,  SBC_m0x0,AY_34,     PLX_m0x0,PLX_m0x0,  XCE_m0x0,XCE_m0x0,  JSR_m0x0I,JSR_m0x0I,SBC_m0x0,AX_34,     INC_m0x0,AX_37W,    SBC_m0x0,ALX_45     
+    .text
+    .align 2
 m0x1Decoder:
     .long BRK_m0x1,S_28,      ORA_m0x1,DXI_26,    COP_m0x1,S_28,      ORA_m0x1,DS_24,     TSB_m0x1,D_25,      ORA_m0x1,D_23,      ASL_m0x1,D_25,      ORA_m0x1,DIL_26     
     .long PHP_m0x1,PHP_m0x1,  ORA_m0x1I,ORA_m0x1I,ASLA_m0x1,ASLA_m0x1,PHD_m0x1,PHD_m0x1,  TSB_m0x1,A_36W,     ORA_m0x1,A_34,      ASL_m0x1,A_36W,     ORA_m0x1,AL_45      
@@ -105,6 +114,7 @@ m0x1Decoder:
     .long INX_m0x1,INX_m0x1,  SBC_m0x1I,SBC_m0x1I,NOP_m0x1,NOP_m0x1,  XBA_m0x1,XBA_m0x1,  CPX_m0x1,A_34,      SBC_m0x1,A_34,      INC_m0x1,A_36W,     SBC_m0x1,AL_45      
     .long BEQ_m0x1,BEQ_m0x1,  SBC_m0x1,DIY_25,    SBC_m0x1,DI_25,     SBC_m0x1,DSIY_27,   PEA_m0x1,PEA_m0x1,  SBC_m0x1,DX_24,     INC_m0x1,DX_26,     SBC_m0x1,DILY_26    
     .long SED_m0x1,SED_m0x1,  SBC_m0x1,AY_34,     PLX_m0x1,PLX_m0x1,  XCE_m0x1,XCE_m0x1,  JSR_m0x1I,JSR_m0x1I,SBC_m0x1,AX_34,     INC_m0x1,AX_37W,    SBC_m0x1,ALX_45     
+    .section    .dtcm, "aw", %progbits
 m1x0Decoder:
     .long BRK_m1x0,S_28,      ORA_m1x0,DXI_26,    COP_m1x0,S_28,      ORA_m1x0,DS_24,     TSB_m1x0,D_25,      ORA_m1x0,D_23,      ASL_m1x0,D_25,      ORA_m1x0,DIL_26     
     .long PHP_m1x0,PHP_m1x0,  ORA_m1x0I,ORA_m1x0I,ASLA_m1x0,ASLA_m1x0,PHD_m1x0,PHD_m1x0,  TSB_m1x0,A_36W,     ORA_m1x0,A_34,      ASL_m1x0,A_36W,     ORA_m1x0,AL_45      
@@ -138,6 +148,7 @@ m1x0Decoder:
     .long INX_m1x0,INX_m1x0,  SBC_m1x0I,SBC_m1x0I,NOP_m1x0,NOP_m1x0,  XBA_m1x0,XBA_m1x0,  CPX_m1x0,A_34,      SBC_m1x0,A_34,      INC_m1x0,A_36W,     SBC_m1x0,AL_45      
     .long BEQ_m1x0,BEQ_m1x0,  SBC_m1x0,DIY_25,    SBC_m1x0,DI_25,     SBC_m1x0,DSIY_27,   PEA_m1x0,PEA_m1x0,  SBC_m1x0,DX_24,     INC_m1x0,DX_26,     SBC_m1x0,DILY_26    
     .long SED_m1x0,SED_m1x0,  SBC_m1x0,AY_34,     PLX_m1x0,PLX_m1x0,  XCE_m1x0,XCE_m1x0,  JSR_m1x0I,JSR_m1x0I,SBC_m1x0,AX_34,     INC_m1x0,AX_37W,    SBC_m1x0,ALX_45     
+    .text
 m1x1Decoder:
     .long BRK_m1x1,S_28,      ORA_m1x1,DXI_26,    COP_m1x1,S_28,      ORA_m1x1,DS_24,     TSB_m1x1,D_25,      ORA_m1x1,D_23,      ASL_m1x1,D_25,      ORA_m1x1,DIL_26     
     .long PHP_m1x1,PHP_m1x1,  ORA_m1x1I,ORA_m1x1I,ASLA_m1x1,ASLA_m1x1,PHD_m1x1,PHD_m1x1,  TSB_m1x1,A_36W,     ORA_m1x1,A_34,      ASL_m1x1,A_36W,     ORA_m1x1,AL_45      
