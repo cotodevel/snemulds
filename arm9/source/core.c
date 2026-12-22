@@ -326,6 +326,7 @@ int	PPU_fastDMA_2118_1(int offs, int bank, int len)
 /* Whole lines of a general DMA that the 65816 still has to wait, see go(). */
 uint32	DMA_stall_lines;
 uint32	DMA_vram_bytes;		/* sent to VRAM by DMA in this frame, see go() */
+uint32	PPU_flips;			/* changes of a BG tile base ($210B, $210C), see go() */
 
 void DMA_transfert(uchar port)
 {
@@ -1061,6 +1062,7 @@ void	W210B(uint32 addr, uint32 value)
     {
   	  GFX.tile_address[0] = ((value&0x07) << 0xd);
   	  GFX.tile_address[1] = ((value&0x70) << 0x9);
+  	  PPU_flips++;
   	  
   	  PPU_add_tile_address(0);
   	  PPU_add_tile_address(1);
@@ -1074,6 +1076,7 @@ void	W210C(uint32 addr, uint32 value)
     {
   	  GFX.tile_address[2] = ((value&0x07) << 0xd);
   	  GFX.tile_address[3] = ((value&0x70) << 0x9);
+  	  PPU_flips++;
   	  
   	  PPU_add_tile_address(2);
   	  PPU_add_tile_address(3);

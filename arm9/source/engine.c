@@ -241,17 +241,41 @@ static __attribute__((noinline)) void draw_frame(void)
    takes 3 SNES frames: it goes to VRAM in two DMAs of 10.5 KB on two frames,
    the third one has none. The drawing is put off while a frame has sent a lot
    to VRAM, so that a picture is never shown half sent: with N = 2 the drawn
-   frame settles on the one without a DMA, and every picture is shown. */
+   frame settles on the one without a DMA, and every picture is shown.
+   That holds while a picture takes 3 frames. A game that shows each new
+   picture by changing a BG tile base (Star Fox: $210B, from one place of
+   VRAM to the other) is drawn on its terms instead: the frame after the
+   change only, the first to show the new picture whole. Each picture is
+   shown once, however many frames it took: with a fixed step, pictures of
+   4 frames were shown 1 or 2 steps long, a jerky motion when the game
+   slowed down. Back to the fixed step when no change came for 8 frames. */
 static int	FrameLines = 1;		/* the lines of this frame are drawn */
 static int	FrameSkipLeft;	/* frames still not drawn */
 static int	FrameDelays;	/* drawing put off since the last one */
+static uint32	FlipsSeen;		/* PPU_flips at the end of the last frame */
+static int	FlipAge = 255;	/* frames since the last change of a tile base */
 
 static __attribute__((noinline)) int frame_skip_end(void)
 {
 	int	big = DMA_vram_bytes >= 4096;
 	int	skip = CFG.SuperFX ? CFG.SuperFXFrameSkip : 0;
+	int	flip = PPU_flips != FlipsSeen;
 
+	FlipsSeen = PPU_flips;
 	DMA_vram_bytes = 0;
+	if (flip)
+		FlipAge = 0;
+	else if (FlipAge < 255)
+		FlipAge++;
+	if (skip && FlipAge <= 8)
+	{
+		int drawn = FrameLines;
+
+		FrameLines = flip;	/* the next frame shows the new picture */
+		FrameSkipLeft = 0;
+		FrameDelays = 0;
+		return drawn;
+	}
 	if (!FrameLines)
 	{
 		if (--FrameSkipLeft <= 0)
