@@ -86,6 +86,28 @@
                         zs = r[12];
                     }
                 }
+                else if (pipe == 0x4C && r[13] == 0xA4D2)
+                {
+                    /* the textures of Star Fox */
+                    const uint32_t screen = (nplanes << 8) | (height_mode << 4) | tile_shift;
+                    tex_state ts;
+                    uint32_t k;
+
+                    ts.cy = cy;
+                    ts.ov = ov;
+                    ts.rombuf = rombuf;
+                    ts.colr = colr;
+                    k = tex_span(r, left - 1, code + pc, romb, por, scbase, screen, &ts);
+                    if (k != 0)
+                    {
+                        left -= k;
+                        zs = ts.zs;
+                        cy = ts.cy;
+                        ov = ts.ov;
+                        rombuf = ts.rombuf;
+                        colr = ts.colr;
+                    }
+                }
                 else if ((pipe == 0xDB && r[13] == 0x896A) || (pipe == 0x90 && r[13] == 0x8A6B))
                 {
                     /* the vertices of Star Fox */

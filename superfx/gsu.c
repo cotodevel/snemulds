@@ -109,6 +109,7 @@ typedef struct gsu_core
 static gsu_core gsu GSU_DATA;
 static const uint8_t *poly_found;     /* see poly_scanlines() */
 static const uint8_t *vtx_rot_found, *vtx_proj_found;  /* see vtx_rotate(), vtx_project() */
+static const uint8_t *tex_found;     /* see tex_span() */
 
 #ifdef GSU_ASM
 #include <stddef.h>
@@ -197,6 +198,7 @@ int gsu_reset(const gsu_config *cfg)
     memset(&gsu, 0, sizeof(gsu));
     poly_found = NULL;
     vtx_rot_found = vtx_proj_found = NULL;
+    tex_found = NULL;
     gsu.io = cfg->io;
     gsu.ram = cfg->ram;
     gsu.ram_mask = cfg->ram_size - 1;
@@ -945,6 +947,121 @@ static GSU_SEPARATE uint32_t vtx_project(uint32_t *r, uint32_t left, const uint8
 #undef VTX_LDW
 #undef VTX_LMS
 #undef VTX_STW
+
+/*
+ * Star Fox draws its textured polygons a row at a time, one pass a pixel
+ * (01:A4D2, R13):
+ *
+ *   MERGE; AND R3              texel: high bytes of R7 (V) and R8 (U), masked
+ *   TO R14; ADD R4             plus the texture, in the bank of ROMB
+ *   WITH R7; ADD R6            next V
+ *   WITH R8; ADD R5            next U
+ *   GETC; LOOP; PLOT           the colour of the texel, the pixel
+ *
+ * 11 instructions a pass. Called at the LOOP, taken, the PLOT waiting in the
+ * pipe, as plot_span(): runs whole passes up to the same point, in the state
+ * of the instructions run one by one. Returns how many instructions, 0 when
+ * the code is not this one.
+ */
+static const uint8_t tex_code[10] = { 0x70, 0x73, 0x1E, 0x54, 0x27, 0x56, 0x28, 0x55, 0xDF, 0x3C };
+
+typedef struct tex_state { uint32_t zs, cy, ov, rombuf, colr; } tex_state;
+
+#ifdef GSU_POLY_STATS
+uint32_t gsu_tex_calls, gsu_tex_pixels;
+#endif
+
+static GSU_SEPARATE uint32_t tex_span(uint32_t *r, uint32_t left, const uint8_t *loop,
+                                      const uint8_t *const *romb, uint32_t por, uint32_t scbase,
+                                      uint32_t screen, tex_state *st)
+{
+    const uint32_t nplanes = screen >> 8, tile_shift = screen & 15;
+    const uint32_t layout = (por & POR_OBJ) ? 3 : (screen >> 4) & 15;
+    uint8_t *const ram = gsu.ram;
+    const uint32_t rammask = gsu.ram_mask;
+    const uint32_t y = r[2] & 0xFF, r3 = r[3], r4 = r[4], r5 = r[5], r6 = r[6];
+    uint32_t r0 = r[0], r1 = r[1], r7 = r[7], r8 = r[8], r14 = r[14];
+    uint32_t colr = st->colr, rombuf = st->rombuf, cy = st->cy, ov = st->ov;
+    uint32_t v, k, passes;
+
+#ifdef GSU_POLY_STATS
+    gsu_tex_calls++;
+#endif
+    if (!vtx_code_is(loop, r[13], tex_code, sizeof tex_code, &tex_found))
+        return 0;
+    passes = r[12] - 1;             /* the last LOOP is not taken: left to the interpreter */
+    if (passes > left / 11)
+        passes = left / 11;
+    if (passes == 0)
+        return 0;
+
+    for (k = 0; k < passes; k++)
+    {
+        /* PLOT, as the interpreter does it */
+        const uint32_t x = r1 & 0xFF;
+        uint32_t c = colr;
+
+        r1 = (r1 + 1) & 0xFFFF;
+        if (nplanes != 8)
+        {
+            if ((por & POR_DITHER) && ((x ^ y) & 1))
+                c >>= 4;
+            if (!(por & POR_TRANSPARENT) && !(c & 0x0F))
+                goto plotted;
+        }
+#ifdef GSU_LEGACY_COMPAT
+        else if ((por & POR_OBJ) && !(por & POR_TRANSPARENT) && !(c & 0x0F))
+            goto plotted;
+#else
+        else if (!(por & POR_TRANSPARENT)
+                 && !(c & ((por & POR_FREEZE_HIGH) ? 0x0F : 0xFF)))
+            goto plotted;
+#endif
+        {
+            const uint32_t a = scbase + pixel_offset(x, y, layout, tile_shift);
+            const uint32_t bit = 0x80u >> (x & 7);
+            uint32_t p;
+
+            for (p = 0; p < nplanes; p++)
+            {
+                uint8_t *b = &ram[(a + ((p >> 1) << 4) + (p & 1)) & rammask];
+
+                if ((c >> p) & 1) *b |= (uint8_t)bit;
+                else              *b &= (uint8_t)~bit;
+            }
+        }
+    plotted:
+        /* MERGE; AND R3; TO R14; ADD R4: the ROM buffer is loaded */
+        r0 = ((r7 & 0xFF00) | (r8 >> 8)) & r3;
+        r14 = (r0 + r4) & 0xFFFF;
+        rombuf = ROM_BYTE(r14);
+        r7 = (r7 + r6) & 0xFFFF;
+        v = r8 + r5;
+        cy = v >> 16;
+        ov = ~(r8 ^ r5) & (r8 ^ v) & 0x8000;
+        r8 = v & 0xFFFF;
+        /* GETC */
+        v = rombuf;
+        if (por & POR_HIGH_NIBBLE)
+            v = (v & 0xF0) | (v >> 4);
+        if (por & POR_FREEZE_HIGH)
+            colr = (colr & 0xF0) | (v & 0x0F);
+        else
+            colr = v;
+    }
+
+    r[0] = r0; r[1] = r1; r[7] = r7; r[8] = r8; r[14] = r14;
+    r[12] -= passes;
+    st->zs = r[12];
+    st->cy = cy;
+    st->ov = ov;
+    st->rombuf = rombuf;
+    st->colr = colr;
+#ifdef GSU_POLY_STATS
+    gsu_tex_pixels += passes;
+#endif
+    return passes * 11;
+}
 
 /*
  * Fills 'words' 16-bit words at p (2-byte aligned) with v16, 32 bits at a
