@@ -86,6 +86,30 @@
                         zs = r[12];
                     }
                 }
+                else if ((pipe == 0xDB && r[13] == 0x896A) || (pipe == 0x90 && r[13] == 0x8A6B))
+                {
+                    /* the vertices of Star Fox */
+                    vtx_state vs;
+                    uint32_t k;
+
+                    vs.cy = cy;
+                    vs.ov = ov;
+                    vs.rombuf = rombuf;
+                    vs.lastram = lastram;
+                    if (pipe == 0xDB)
+                        k = vtx_rotate(r, left - 1, code + pc, ram, rammask, rambase, romb, &vs);
+                    else
+                        k = vtx_project(r, left - 1, code + pc, ram, rammask, rambase, romb, &vs);
+                    if (k != 0)
+                    {
+                        left -= k;
+                        zs = vs.zs;
+                        cy = vs.cy;
+                        ov = vs.ov;
+                        rombuf = vs.rombuf;
+                        lastram = vs.lastram;
+                    }
+                }
                 else if (pipe == 0xD1 && code[pc] == 0x31)
                 {
                     uint32_t k = fill_words(r, left - 1, code + pc, rambase);

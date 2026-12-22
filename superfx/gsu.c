@@ -108,6 +108,7 @@ typedef struct gsu_core
 
 static gsu_core gsu GSU_DATA;
 static const uint8_t *poly_found;     /* see poly_scanlines() */
+static const uint8_t *vtx_rot_found, *vtx_proj_found;  /* see vtx_rotate(), vtx_project() */
 
 #ifdef GSU_ASM
 #include <stddef.h>
@@ -195,6 +196,7 @@ int gsu_reset(const gsu_config *cfg)
 
     memset(&gsu, 0, sizeof(gsu));
     poly_found = NULL;
+    vtx_rot_found = vtx_proj_found = NULL;
     gsu.io = cfg->io;
     gsu.ram = cfg->ram;
     gsu.ram_mask = cfg->ram_size - 1;
@@ -659,6 +661,290 @@ static GSU_SEPARATE uint32_t poly_scanlines(uint32_t *r, uint32_t left, const ui
     }
     return used;
 }
+
+/*
+ * The vertices of Star Fox go through two loops, run once per vertex:
+ *
+ * 01:896A (R13), INC R11 in the delay slot: rotation. Three signed bytes
+ * X Y Z are read from the ROM (GETB, INC R14). The matrix is in R5..R9, two
+ * signed 8 bit entries a register, the low byte of R9 being a scale:
+ *   R0 = (R5l X + R6h Y + R8l Z) * 2, high byte * R9l, stored at R11
+ *   then (R5h, R7l, R8h) and (R6l, R7h, R9h) the same way, R11 += 6.
+ * 63 instructions a pass, always the same.
+ *
+ * 01:8A6B (R13), SBK in the delay slot: projection. Three words are read at
+ * R7, plus R3, R11 and R9: X, Y, Z. Z is kept under $3000; under $101 the
+ * vertex is near (a jump to 8AF5, not done here: that pass is left to the
+ * interpreter). 1/Z comes from a ROM table at $896C (bank of ROMB), the
+ * screen X and Y (FMULT, ROL, plus the centre at $34 and $36) are stored at
+ * R8 with their clip code (bits left, right, top, bottom, against $3A and
+ * $3E). The codes are OR-ed into $138, by the SBK of the next pass.
+ * 88 to 101 instructions a pass.
+ *
+ * Both are called at the LOOP, taken, its delay slot waiting in the pipe, and
+ * run whole passes up to the same point, as plot_span(): the registers, the
+ * flags, the ROM buffer, the last RAM address and the memory are the ones of
+ * the instructions run one by one. They return how many instructions, 0 when
+ * the code is not the one expected.
+ */
+static const uint8_t vtx_rot_code[62] =
+{
+    0x11, 0xEF, 0xDE, 0xB5, 0x14, 0x81, 0x12, 0xEF, 0xDE, 0xB6, 0xC0, 0x82,
+    0x14, 0x54, 0x13, 0xEF, 0xDE, 0xB8, 0x83, 0x54, 0x50, 0xC0, 0x89, 0x3B,
+    0xDB, 0xDB, 0xB5, 0xC0, 0x14, 0x81, 0xB7, 0x82, 0x14, 0x54, 0xB8, 0xC0,
+    0x83, 0x54, 0x50, 0xC0, 0x89, 0x3B, 0xDB, 0xDB, 0xB6, 0x14, 0x81, 0xB7,
+    0xC0, 0x82, 0x14, 0x54, 0xB9, 0xC0, 0x83, 0x54, 0x50, 0xC0, 0x89, 0x3B,
+    0xDB, 0x3C
+};
+
+static const uint8_t vtx_proj_code[125] =
+{
+    0x47, 0xD7, 0xD7, 0x11, 0x53, 0x47, 0xD7, 0xD7, 0x12, 0x5B, 0x47, 0xD7,
+    0xD7, 0x16, 0x59, 0xA4, 0x00, 0xF0, 0x00, 0x30, 0x66, 0x0A, 0x04, 0x01,
+    0xF6, 0xFF, 0x2F, 0xF0, 0x00, 0x01, 0x66, 0x0B, 0x05, 0x01, 0xFF, 0xF5,
+    0x8A, 0x01, 0x26, 0x3F, 0x71, 0xF0, 0x6C, 0x89, 0x1E, 0x56, 0x16, 0xEF,
+    0xDE, 0x26, 0x3D, 0xEF, 0x24, 0x1E, 0xB1, 0x9F, 0x04, 0x3D, 0xA1, 0x1A,
+    0x51, 0x20, 0x11, 0x38, 0xD8, 0xD8, 0xB2, 0x9F, 0x04, 0x3D, 0xA2, 0x1B,
+    0x52, 0x20, 0x12, 0x38, 0xD8, 0xD8, 0x2E, 0x14, 0x20, 0xB1, 0x0B, 0x09,
+    0x01, 0x3D, 0xA5, 0x1D, 0x65, 0x0B, 0x03, 0x01, 0xD4, 0xD4, 0x24, 0x3E,
+    0x84, 0x20, 0xB2, 0x0B, 0x09, 0x01, 0x3D, 0xA5, 0x1F, 0x65, 0x0B, 0x03,
+    0x01, 0xD4, 0xD4, 0xA0, 0x1F, 0x3D, 0xC4, 0x4D, 0xC4, 0x38, 0xD8, 0xD8,
+    0x3D, 0xA6, 0x9C, 0xC6, 0x3C
+};
+
+typedef struct vtx_state { uint32_t zs, cy, ov, rombuf, lastram; } vtx_state;
+
+#ifdef GSU_POLY_STATS
+uint32_t gsu_vtx_passes[2], gsu_vtx_steps[2];
+#endif
+
+/* MULT: 8 x 8 signed, 16 bit result */
+#define VTX_MULT(a, b)  ((uint32_t)((int32_t)(int8_t)(a) * (int32_t)(int8_t)(b)) & 0xFFFF)
+
+static int vtx_code_is(const uint8_t *loop, uint32_t pc, const uint8_t *code, uint32_t n,
+                       const uint8_t **found)
+{
+    if (loop == *found)
+        return 1;
+    if (!loop_is_fixed(loop, pc, n) || memcmp(loop, code, n) != 0)
+        return 0;
+    *found = loop;
+    return 1;
+}
+
+static GSU_SEPARATE uint32_t vtx_rotate(uint32_t *r, uint32_t left, const uint8_t *loop,
+                                        uint8_t *ram, uint32_t rammask, uint32_t rambase,
+                                        const uint8_t *const *romb, vtx_state *st)
+{
+    uint32_t r0 = r[0], r1 = r[1], r2 = r[2], r3 = r[3], r4 = r[4], r11 = r[11], r14 = r[14];
+    const uint32_t r5 = r[5], r6 = r[6], r7 = r[7], r8 = r[8], r9 = r[9];
+    uint32_t rombuf = st->rombuf, cy = st->cy, ov = st->ov, v, k, passes;
+
+    if (!vtx_code_is(loop, r[13], vtx_rot_code, sizeof vtx_rot_code, &vtx_rot_found))
+        return 0;
+    passes = r[12] - 1;             /* the last LOOP is not taken: left to the interpreter */
+    if (passes > left / 63)
+        passes = left / 63;
+    if (passes == 0)
+        return 0;
+
+/* ADD R4; ADD R0; HIB; MULT R9; STW (R11) */
+#define VTX_ROW() \
+    do { \
+        r0 = (r0 + r4) & 0xFFFF; \
+        v = r0 + r0; \
+        cy = v >> 16; \
+        ov = (r0 ^ v) & 0x8000; \
+        r0 = VTX_MULT((v & 0xFFFF) >> 8, r9); \
+        RAM(r11) = (uint8_t)r0; \
+        RAM(r11 ^ 1) = (uint8_t)(r0 >> 8); \
+    } while (0)
+
+    for (k = 0; k < passes; k++)
+    {
+        r11 = (r11 + 1) & 0xFFFF;
+        r1 = rombuf;
+        r14 = (r14 + 1) & 0xFFFF;
+        rombuf = ROM_BYTE(r14);
+        r4 = VTX_MULT(r5, r1);
+        r2 = rombuf;
+        r14 = (r14 + 1) & 0xFFFF;
+        rombuf = ROM_BYTE(r14);
+        r0 = VTX_MULT(r6 >> 8, r2);
+        r4 = (r0 + r4) & 0xFFFF;
+        r3 = rombuf;
+        r14 = (r14 + 1) & 0xFFFF;
+        rombuf = ROM_BYTE(r14);
+        r0 = VTX_MULT(r8, r3);
+        VTX_ROW();
+        r11 = (r11 + 2) & 0xFFFF;
+
+        r4 = VTX_MULT(r5 >> 8, r1);
+        r0 = VTX_MULT(r7, r2);
+        r4 = (r0 + r4) & 0xFFFF;
+        r0 = VTX_MULT(r8 >> 8, r3);
+        VTX_ROW();
+        r11 = (r11 + 2) & 0xFFFF;
+
+        r4 = VTX_MULT(r6, r1);
+        r0 = VTX_MULT(r7 >> 8, r2);
+        r4 = (r0 + r4) & 0xFFFF;
+        r0 = VTX_MULT(r9 >> 8, r3);
+        VTX_ROW();
+        st->lastram = r11;
+        r11 = (r11 + 1) & 0xFFFF;
+    }
+#undef VTX_ROW
+
+    r[0] = r0; r[1] = r1; r[2] = r2; r[3] = r3; r[4] = r4; r[11] = r11; r[14] = r14;
+    r[12] -= passes;
+    st->zs = r[12];
+    st->cy = cy;
+    st->ov = ov;
+    st->rombuf = rombuf;
+#ifdef GSU_POLY_STATS
+    gsu_vtx_passes[0] += passes;
+    gsu_vtx_steps[0] += passes * 63;
+#endif
+    return passes * 63;
+}
+
+/* 16 bit word of the RAM as LDW and STW read it (the other byte: a ^ 1),
+   and as LMS reads it (a + 1) */
+#define VTX_LDW(a)      (RAM(a) | ((uint32_t)RAM((a) ^ 1) << 8))
+#define VTX_LMS(a)      (RAM(a) | ((uint32_t)RAM((a) + 1) << 8))
+#define VTX_STW(a, v)   do { RAM(a) = (uint8_t)(v); RAM((a) ^ 1) = (uint8_t)((v) >> 8); } while (0)
+
+static GSU_SEPARATE uint32_t vtx_project(uint32_t *r, uint32_t left, const uint8_t *loop,
+                                         uint8_t *ram, uint32_t rammask, uint32_t rambase,
+                                         const uint8_t *const *romb, vtx_state *st)
+{
+    uint32_t r0 = r[0], r1 = r[1], r2 = r[2], r4 = r[4], r5 = r[5], r6 = r[6];
+    uint32_t r7 = r[7], r8 = r[8], r12 = r[12], r14 = r[14];
+    const uint32_t r3 = r[3], r9 = r[9], r11 = r[11];
+    uint32_t rombuf = st->rombuf, cy = st->cy, ov = st->ov, lastram = st->lastram;
+    uint32_t used = 0, passes = 0;
+
+    if (!vtx_code_is(loop, r[13], vtx_proj_code, sizeof vtx_proj_code, &vtx_proj_found))
+        return 0;
+
+    while (r12 > 1 && used + 101 <= left)
+    {
+        uint32_t t = 25, z, a, s, o, v, p, code;
+
+        /* SBK of the delay slot: done again by the interpreter when the pass
+           is left to it, the same bytes */
+        VTX_STW(lastram, r0);
+        z = (VTX_LDW((r7 + 4) & 0xFFFF) + r9) & 0xFFFF;
+        if ((0x3000 - z) & 0x8000)
+        {
+            z = 0x2FFF;
+            t++;
+        }
+        if (!((0x100 - z) & 0x8000))
+            break;                  /* near: 8AF5 */
+
+        r1 = (VTX_LDW(r7) + r3) & 0xFFFF;
+        r2 = (VTX_LDW((r7 + 2) & 0xFFFF) + r11) & 0xFFFF;
+        r7 = (r7 + 6) & 0xFFFF;
+
+        /* 1/Z: ROM word at $896C + (Z & ~1); R14 then = R4 = 0 */
+        a = (0x896C + (z & 0xFFFE)) & 0xFFFF;
+        v = ROM_BYTE(a);
+        a = (a + 1) & 0xFFFF;
+        r6 = v | ((uint32_t)ROM_BYTE(a) << 8);
+        r4 = 0;
+        r14 = r4;
+        rombuf = ROM_BYTE(r14);
+        t += 38;
+
+        /* FROM Rc; FMULT; ROL; LMS Rc,(centre); ADD Rc; MOVE Rc,R0; STW (R8) */
+#define VTX_SCREEN(c, centre) \
+        do { \
+            p = (uint32_t)(SEXT16(c) * SEXT16(r6)); \
+            v = p >> 16; \
+            cy = (p >> 15) & 1; \
+            s = ((v << 1) | cy) & 0xFFFF; \
+            o = VTX_LMS(centre); \
+            v = s + o; \
+            cy = v >> 16; \
+            ov = ~(s ^ o) & (s ^ v) & 0x8000; \
+            c = r0 = v & 0xFFFF; \
+            VTX_STW(r8, r0); \
+            r8 = (r8 + 2) & 0xFFFF; \
+        } while (0)
+
+        VTX_SCREEN(r1, 0x34);
+        VTX_SCREEN(r2, 0x36);
+#undef VTX_SCREEN
+        r4 = r14;
+        code = r4;
+
+        /* MOVES R0,Rc; BMI; LMS R5,(limit); SUB R5; BMI; INC R4; INC R4 */
+#define VTX_CLIP(c, limit) \
+        do { \
+            r0 = c; \
+            ov = c & 0x80; \
+            t += 4; \
+            if (c & 0x8000) \
+            { \
+                code++; \
+                t += 1; \
+            } \
+            else \
+            { \
+                r5 = VTX_LMS(limit); \
+                v = c - r5; \
+                cy = ((v >> 16) & 1) ^ 1; \
+                ov = (c ^ r5) & (c ^ v) & 0x8000; \
+                r0 = v & 0xFFFF; \
+                t += 5; \
+                if (!(r0 & 0x8000)) \
+                { \
+                    code += 2; \
+                    t += 2; \
+                } \
+            } \
+        } while (0)
+
+        VTX_CLIP(r1, 0x3A);
+        r4 = code = VTX_MULT(code, 4);
+        t += 3;
+        VTX_CLIP(r2, 0x3E);
+#undef VTX_CLIP
+        r4 = code;
+
+        /* IBT R0,#1F; XOR R4; SWAP; OR R4; STW (R8); LMS R6,($138); OR R6; LOOP */
+        r0 = (0x1F ^ r4) & 0xFFFF;
+        r0 = (((r0 << 8) | (r0 >> 8)) & 0xFFFF) | r4;
+        VTX_STW(r8, r0);
+        r8 = (r8 + 2) & 0xFFFF;
+        r6 = VTX_LMS(0x138);
+        lastram = 0x138;
+        r0 |= r6;
+        r12--;
+        t += 12;
+
+        used += t;
+        passes++;
+        /* the pass is done: its registers are kept */
+        r[0] = r0; r[1] = r1; r[2] = r2; r[4] = r4; r[5] = r5; r[6] = r6;
+        r[7] = r7; r[8] = r8; r[12] = r12; r[14] = r14;
+        st->zs = r12;
+        st->cy = cy;
+        st->ov = ov;
+        st->rombuf = rombuf;
+        st->lastram = lastram;
+    }
+#ifdef GSU_POLY_STATS
+    gsu_vtx_passes[1] += passes;
+    gsu_vtx_steps[1] += used;
+#endif
+    return used;
+}
+#undef VTX_LDW
+#undef VTX_LMS
+#undef VTX_STW
 
 /*
  * Fills 'words' 16-bit words at p (2-byte aligned) with v16, 32 bits at a

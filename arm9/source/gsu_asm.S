@@ -304,11 +304,23 @@ op_bvs:
     bne     branch_taken
     DISPATCH
 
-@ LOOP. The loops run as a block (PLOT or INC R1 in the delay slot) go to C.
+@ LOOP. The loops run as a block (PLOT or INC R1 in the delay slot, the
+@ vertices of Star Fox) go to C.
 op_loop:
     cmp     r7, #0x4C
     cmpne   r7, #0xD1
     beq     op_slow
+    cmp     r7, #0xDB
+    cmpne   r7, #0x90
+    bne     1f
+    ldr     r0, [r4, #(GSU_ST_R + 13 * 4)]
+    sub     r0, r0, #0x8900
+    subs    r0, r0, #0x6A           @ R13 = 896A: rotation
+    beq     op_slow
+    sub     r0, r0, #0x100
+    cmp     r0, #1                  @ R13 = 8A6B: projection
+    beq     op_slow
+1:
     ldr     r0, [r4, #(GSU_ST_R + 12 * 4)]
     sub     r0, r0, #1
     U16     r0
