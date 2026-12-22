@@ -796,6 +796,7 @@ int main(int argc, char ** argv){
 	for (i = 0; i < 192; i++){
 		GFX.lineInfo[i].mode = -1;
 	}
+	PPU_show_lines();
 
 	strcpy(startFilePath, "");
 	//Parse snemul.cfg
@@ -966,6 +967,7 @@ int main(int argc, char ** argv){
 				for (i = 0; i < 192; i++){
 					GFX.lineInfo[i].mode = -1;
 				}
+				PPU_show_lines();
 				
 				//Handle file load
 				bool isSnesFile = false;

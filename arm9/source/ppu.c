@@ -2579,9 +2579,38 @@ static void PPU_set_layout(int layout)
 }
 
 //__attribute__((section(".itcm"))) //if in ITCM, causes crashes after beating DKC3 1st boss
+/*
+ * The DS shows LineShown: the H-blank interrupt sets the registers of each
+ * line from it. The emulation writes GFX.lineInfo while it runs a SNES frame,
+ * and draw_screen() converts the tiles and maps of the frame only at its end,
+ * or later at the DS V-blank. The lines of the next frame may already use
+ * other tiles: Star Fox draws its 3D picture in two places of VRAM by turns
+ * and shows one or the other with $210B. Read as they were written, they
+ * showed an older picture or garbage for a DS frame or two. The lines go to
+ * the other buffer at the end of the frame (LineDone), shown once drawn.
+ */
+static t_GFX_lineInfo LineBuf[2][192];
+static t_GFX_lineInfo *LineShown = LineBuf[0];
+#define LineDone	(LineShown == LineBuf[0] ? LineBuf[1] : LineBuf[0])
+
+static void show_lines(const t_GFX_lineInfo *lines)
+{
+	t_GFX_lineInfo *next = LineDone;
+
+	if (lines != next)
+		memcpy(next, lines, sizeof(LineBuf[0]));
+	LineShown = next;	/* read by the H-blank interrupt */
+}
+
+/* The lines as written now, for screens without a drawing (blank, menu). */
+void	PPU_show_lines(void)
+{
+	show_lines(GFX.lineInfo);
+}
+
 void	PPU_updateGFX(int line)
 {
-	t_GFX_lineInfo *l = &GFX.lineInfo[line];
+	t_GFX_lineInfo *l = &LineShown[line];
 	
 	if (l->mode & 0xf8)
 	{
@@ -3030,7 +3059,6 @@ static void Tilt_line(t_GFX_lineInfo *l, int y)
 		l->lBLEND = (l->lBLEND & ~(2 | (2<<8))) | ((l->lBLEND & (2 | (2<<8))) << 2);
 }
 
-static int PPU_hidden_lines;	/* since the last draw_screen() */
 
 void	PPU_line_render()
 {
@@ -3058,7 +3086,6 @@ void	PPU_line_render()
 	if (((PPU_PORT[0x00]&0x80)) || !(PPU_PORT[0x00]&0x0f)) // Line hidden
 	{
 		l->mode = -1;
-		PPU_hidden_lines = 1;
 		return;
 	}
 	GFX.was_not_blanked = 1;
@@ -3174,7 +3201,6 @@ void	PPU_line_render_scaled()
 	if (((PPU_PORT[0x00]&0x80)) || !(PPU_PORT[0x00]&0x0f)) // Line hidden
 	{
 		l->mode = -1;
-		PPU_hidden_lines = 1;
 		return;
 	}
 	GFX.was_not_blanked = 1;
@@ -3267,13 +3293,16 @@ int PPU_deferred_draw = 0;	/* draw_screen() called late, see below */
 
 void draw_screen()
 {
-	/* a drawing put off to the DS V-blank: the lines seen since belong to the
-	   next picture. If they are hidden, the waiting picture is gone */
-	if (GFX.was_not_blanked == 0 && (!PPU_deferred_draw || PPU_hidden_lines))
+	/* a frame with every line hidden: nothing to convert, and a picture still
+	   waiting for the DS V-blank is older */
+	if (!PPU_deferred_draw && GFX.was_not_blanked == 0)
+	{
+		GFX.need_update = 0;
+		PPU_show_lines();
 		return;
+	}
 	if (!PPU_deferred_draw)
 		GFX.was_not_blanked = 0;
-	PPU_hidden_lines = 0;
     GFX.Blank_Screen = 0;   
     if (CFG.WaitVBlank == 2) {
     	IRQWait(1, IRQ_VBLANK);
@@ -3295,6 +3324,7 @@ void draw_screen()
     		}
     		GFX.need_update = 1;
     		PPU_waiting_brightness = GFX.brightness;
+    		memcpy(LineDone, GFX.lineInfo, sizeof(LineBuf[0]));
     		return;
     	}
 		else{
@@ -3334,6 +3364,8 @@ void draw_screen()
       case 6 : renderMode1(1, 4, 0, 0, 0); break;
       case 7 : renderMode7(); break;
     }
+    /* the tiles and maps are ready: the DS may show the lines */
+    show_lines(PPU_deferred_draw ? LineDone : GFX.lineInfo);
 
 #if 1
 {

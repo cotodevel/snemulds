@@ -145,6 +145,7 @@ extern void renderMode7();
 extern void PPU_reset();
 extern void	PPU_setBackColor(uint32 rgb);
 extern void	PPU_updateGFX(int line);
+extern void	PPU_show_lines(void);
 extern void	PPU_line_handle_BG3();
 extern void	PPU_line_render();
 extern void	PPU_line_render_scaled();
