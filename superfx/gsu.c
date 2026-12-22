@@ -480,12 +480,21 @@ static void plot_run(uint32_t x, uint32_t y, uint32_t total, uint32_t colr,
 
     if (drawn != 0)
     {
+        /* Planes go by pairs: 2p and 2p + 1 are the two bytes of a halfword
+           (the address is even), the pairs are 16 bytes apart in the tile,
+           which never crosses the end of the RAM. */
+        typedef uint16_t __attribute__((may_alias)) ram16;
+        uint32_t fill2[4];
+
         for (p = 0; p < nplanes; p++)
             fill[p] = (uint8_t)((((c0 >> p) & 1) ? 0xAA : 0) | (((c1 >> p) & 1) ? 0x55 : 0));
+        for (p = 0; p < nplanes / 2; p++)
+            fill2[p] = fill[2 * p] | ((uint32_t)fill[2 * p + 1] << 8);
 
         for (n = total; n != 0; )
         {
-            const uint32_t a = scbase + pixel_offset(x, y, layout, tile_shift);
+            const uint32_t a = (scbase + pixel_offset(x, y, layout, tile_shift)) & gsu.ram_mask;
+            ram16 *const w = (ram16 *)&gsu.ram[a];
             uint32_t mask = 0xFFu >> (x & 7);
             uint32_t count = 8 - (x & 7);
 
@@ -495,11 +504,16 @@ static void plot_run(uint32_t x, uint32_t y, uint32_t total, uint32_t colr,
                 count = n;
             }
             mask &= drawn;
-            for (p = 0; p < nplanes; p++)
+            if (mask == 0xFF)
             {
-                uint8_t *b = &gsu.ram[(a + ((p >> 1) << 4) + (p & 1)) & gsu.ram_mask];
-
-                *b = (uint8_t)((*b & ~mask) | (fill[p] & mask));
+                for (p = 0; p < nplanes / 2; p++)
+                    w[p * 8] = (uint16_t)fill2[p];
+            }
+            else
+            {
+                mask |= mask << 8;
+                for (p = 0; p < nplanes / 2; p++)
+                    w[p * 8] = (uint16_t)((w[p * 8] & ~mask) | (fill2[p] & mask));
             }
             x = (x + count) & 0xFF;
             n -= count;
