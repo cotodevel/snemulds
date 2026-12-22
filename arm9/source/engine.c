@@ -249,11 +249,11 @@ static __attribute__((noinline)) void draw_frame(void)
    shown once, however many frames it took: with a fixed step, pictures of
    4 frames were shown 1 or 2 steps long, a jerky motion when the game
    slowed down. Back to the fixed step when no change came for 8 frames. */
-static int	FrameLines = 1;		/* the lines of this frame are drawn */
+IN_DTCM static int	FrameLines = 1;		/* the lines of this frame are drawn */
 static int	FrameSkipLeft;	/* frames still not drawn */
 static int	FrameDelays;	/* drawing put off since the last one */
-static uint32	FlipsSeen;		/* PPU_flips at the end of the last frame */
-static int	FlipAge = 255;	/* frames since the last change of a tile base */
+IN_DTCM static uint32	FlipsSeen;		/* PPU_flips at the end of the last frame */
+IN_DTCM static int	FlipAge = 255;	/* frames since the last change of a tile base */
 
 static __attribute__((noinline)) int frame_skip_end(void)
 {

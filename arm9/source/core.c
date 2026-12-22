@@ -37,7 +37,7 @@ GNU General Public License for more details.
 int	SPC700_emu;
 
 //__attribute__((section(".dtcm")))
-struct s_cpu	CPU;
+IN_DTCM struct s_cpu	CPU;
 __attribute__((section(".arm9sharedwram")))
 struct s_gfx	GFX;
 struct s_cfg	CFG;
@@ -324,9 +324,9 @@ int	PPU_fastDMA_2118_1(int offs, int bank, int len)
 }
 
 /* Whole lines of a general DMA that the 65816 still has to wait, see go(). */
-uint32	DMA_stall_lines;
-uint32	DMA_vram_bytes;		/* sent to VRAM by DMA in this frame, see go() */
-uint32	PPU_flips;			/* changes of a BG tile base ($210B, $210C), see go() */
+IN_DTCM uint32	DMA_stall_lines;
+IN_DTCM uint32	DMA_vram_bytes;		/* sent to VRAM by DMA in this frame, see go() */
+IN_DTCM uint32	PPU_flips;			/* changes of a BG tile base ($210B, $210C), see go() */
 
 void DMA_transfert(uchar port)
 {
@@ -805,7 +805,7 @@ uint32	R213F(uint32 addr)
 {
       return (SNES.NTSC ? 0x01 : 0x11);
 }
-int	APU_port_lines;
+IN_DTCM int	APU_port_lines;
 #define	APU_PORT_USED()	(APU_port_lines = APU_PORT_LINES)
 
 /* Before each write of a port: the SPC may have acknowledged a byte without
@@ -1092,7 +1092,7 @@ void	W210C(uint32 addr, uint32 value)
    drawn between the two writes (Chrono Trigger, name screen: black lines). The
    register keeps its old value until the second write. A write that was alone
    counts when another scroll register is written, or at the end of the frame. */
-static int		ScrollPort;			/* waits for its second write, 0: none */
+IN_DTCM static int		ScrollPort;			/* waits for its second write, 0: none */
 static uint32	ScrollAlone;		/* its value if there is no second write */
 
 __attribute__((section(".itcm")))
@@ -1307,7 +1307,7 @@ void	W2122(uint32 addr, uint32 value)
 //SNES Window 1 == GBA Window 0
 //SNES Window 2 == GBA Window 1
 //WIN0H/WIN1H cannot be read back (write-only): their two halves are kept here.
-static uint8 win_x1[2], win_x2[2];
+IN_DTCM static uint8 win_x1[2], win_x2[2];
 
 /* $2126-$2129: window positions. Star Fox writes them on every line through
    HDMA: plain code, the old optimize("O0") versions cost 2 % of the ARM9 time

@@ -107,8 +107,8 @@ typedef struct gsu_core
 } gsu_core;
 
 static gsu_core gsu GSU_DATA;
-static const uint8_t *poly_found;     /* see poly_scanlines() */
-static const uint8_t *vtx_rot_found, *vtx_proj_found;  /* see vtx_rotate(), vtx_project() */
+static const uint8_t *poly_found GSU_DATA;     /* see poly_scanlines() */
+static const uint8_t *vtx_rot_found GSU_DATA, *vtx_proj_found GSU_DATA;  /* see vtx_rotate(), vtx_project() */
 static const uint8_t *tex_found;     /* see tex_span() */
 
 #ifdef GSU_ASM
@@ -160,12 +160,12 @@ typedef char gsu_st_check_size[(sizeof(gsu_asm_state) == GSU_ST_SIZE) ? 1 : -1];
 #define GSU_ST_FROM(f)  f = st->f;
 
 static gsu_asm_state gsu_st GSU_DATA;
-int gsu_use_asm = 1;
+int gsu_use_asm GSU_DATA = 1;
 
 /* gsu_st holds the state of a running program between two slices: the
    register image is not up to date, see gsu_sync(). 0 in the lockstep test. */
-static int gsu_live;
-int gsu_keep_state = 1;
+static int gsu_live GSU_DATA;
+int gsu_keep_state GSU_DATA = 1;
 
 /* For the lockstep test (superfx_glue.c): the whole hidden state. */
 uint32_t gsu_core_size(void) { return sizeof(gsu); }

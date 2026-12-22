@@ -42,21 +42,21 @@ uint8 GSU_io[GSU_IO_SIZE] __attribute__((aligned(4)));
    (10.7 MHz): Star Fox never sets the bit, Yoshi's Island does. The bit is
    ignored: a 3D frame then takes fewer SNES frames, so less time is spent on
    the rest of the SNES (Star Fox: 9% more 3D frames per second). */
-int SuperFX_steps_per_line = 1330;
+IN_DTCM int SuperFX_steps_per_line = 1330;
 
 extern int BG3SplitCount;       /* ppu.c */
-static int  gsu_irq_line;   /* STOP with IRQ enabled, SFR not read yet */
+IN_DTCM static int  gsu_irq_line;   /* STOP with IRQ enabled, SFR not read yet */
 
 /* Statistics, printed on the no$gba debug channel (melonDS: stdout). */
-static uint32 st_lines, st_busy_lines, st_steps, st_starts, st_irqs;
+IN_DTCM static uint32 st_lines, st_busy_lines, st_steps, st_starts, st_irqs;
 static int    st_trace = 0;       /* first STOPs are logged one by one */
-static uint32 st_nobus;           /* lines where GO was set without RON+RAN */
-static int    st_iolog = 0;       /* first register accesses are logged */
+IN_DTCM static uint32 st_nobus;           /* lines where GO was set without RON+RAN */
+IN_DTCM static int    st_iolog = 0;       /* first register accesses are logged */
 
 static void SuperFX_debug(const char *text);
-static uint32 st_clk0, st_gsu_clk;
-static int    st_startlog = 400;  /* first GSU starts are logged */
-static uint32 st_cachew;          /* SNES writes to the cache RAM */
+IN_DTCM static uint32 st_clk0, st_gsu_clk;
+IN_DTCM static int    st_startlog = 400;  /* first GSU starts are logged */
+IN_DTCM static uint32 st_cachew;          /* SNES writes to the cache RAM */
 
 static void SuperFX_logstart(void)
 {

@@ -116,7 +116,7 @@ int			NeedFlush4b;
  */
 
 t_TileZone	TileZones[8];
-static int	ZoneEnd = 8;	/* zones from this one on are reserved (see Tilt) */
+IN_DTCM static int	ZoneEnd = 8;	/* zones from this one on are reserved (see Tilt) */
 static void	Tilt_reset(void);
 uint32		Mode7TileZone;
 
@@ -139,7 +139,7 @@ t_TileZone	*SNESToDS_TileAddress[8*4];
 /* Mode 1, BG3 priority bit ($2105.3): only the high priority tiles of BG3
    go in front of everything. When the BG3 map has none, BG3 stays behind.
    Updated whenever BG3 map is converted (draw_plane). */
-int		BG3HasHighPriorityTiles = 1;
+IN_DTCM int		BG3HasHighPriorityTiles = 1;
 
 /* Mode 1: every visible BG1 tile has the priority bit (menus, frames).
    BG1 then goes in front of the priority 2 sprites, as on the SNES
@@ -154,11 +154,11 @@ int		BG1AllHigh = 0;
    then goes in front of BG1, as on the SNES (BG1H > BG2H > BG1L > BG2L),
    with the priority 3 sprites (draw_sprites). Set by renderMode1() from
    the map rows that the mode 0 lines show (mode0_rows_line). */
-int		BG2Front = 0;
+IN_DTCM int		BG2Front = 0;
 static uint32	Mode0Rows[2][2], Mode0RowsLast[2][2];	/* [bg][rows 0-31, 32-63] */
 
 /* BG modes of the lines (bit n: mode n), this frame and the last one */
-static uint32	ModesNow, ModesLast;
+IN_DTCM static uint32	ModesNow, ModesLast;
 
 /* Mode 0: BG1 takes the DS palettes 8-15 (see PPU_set_layout), unless the
    frame has lines of modes 1-6 too: they show the same BG1 map with the
@@ -777,7 +777,7 @@ static int	Tile16Row[4], Tile16Col[4];
  */
 static int	ScrollMin[3][2], ScrollMax[3][2];	/* current frame, [bg][x/y] */
 static int	ScrollLMin[3][2], ScrollLMax[3][2];	/* last frame */
-static int	ScrollValid;		/* ScrollL* hold a frame */
+IN_DTCM static int	ScrollValid;		/* ScrollL* hold a frame */
 
 static void scroll_range_frame(void)
 {
@@ -834,7 +834,7 @@ static int tile16_window(int bg);
  * pause screen, BG2) kept a DS map drawn for the other size. Returns 1
  * when the plane must be drawn again.
  */
-static int	Tile16Last[4] = { -1, -1, -1, -1 };
+IN_DTCM static int	Tile16Last[4] = { -1, -1, -1, -1 };
 
 static int plane_check(int bg)
 {
@@ -1135,8 +1135,8 @@ static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int
  * shown by the free DS BG3 layer at the back. Each map keeps a transparent
  * tile where the other one has a tile.
  */
-int		BG3Split = 0;			/* at least one map is split */
-int		BG3SplitCount = 0;		/* splits done (statistics) */
+IN_DTCM int		BG3Split = 0;			/* at least one map is split */
+IN_DTCM int		BG3SplitCount = 0;		/* splits done (statistics) */
 #define BG3_BACK_MARK 0xFE		/* map_def value of the back map blocks */
 
 /* The last BG3 maps drawn. A game can show two of them in one frame by
@@ -2111,7 +2111,7 @@ void draw_sprites(/*unsigned char pf*/)
    start at any line: a BG that the game shows on a part of the screen only
    (Donkey Kong Country, player menu) was not converted when the drawing always
    started outside of this part, and kept its old picture. */
-static uint8	LayersNow, LayersBefore;	/* this frame so far, last frame */
+IN_DTCM static uint8	LayersNow, LayersBefore;	/* this frame so far, last frame */
 
 static inline void Layers_line(void)
 {
@@ -2578,7 +2578,7 @@ void	update_scrollx(int bg)
  * A frame can mix modes (Yoshi's Island title: mode 0 above, mode 7 below):
  * PPU_updateGFX() changes the layout between the lines.
  */
-static volatile int	PalLayout = 2;
+IN_DTCM static volatile int	PalLayout = 2;
 
 static inline int pal_source(int layout, int q, int c)
 {
@@ -2611,7 +2611,7 @@ static void PPU_set_layout(int layout)
  * the other buffer at the end of the frame (LineDone), shown once drawn.
  */
 static t_GFX_lineInfo LineBuf[2][192];
-static t_GFX_lineInfo *LineShown = LineBuf[0];
+IN_DTCM static t_GFX_lineInfo *LineShown = LineBuf[0];
 #define LineDone	(LineShown == LineBuf[0] ? LineBuf[1] : LineBuf[0])
 
 static void show_lines(const t_GFX_lineInfo *lines)
@@ -2839,7 +2839,7 @@ static struct
 	uint32	sum;		/* checksum of what was converted */
 	int		lo, hi;		/* tiles of the map */
 } Tilt;
-static int		TiltPending;	/* table not read yet in this frame */
+IN_DTCM static int		TiltPending;	/* table not read yet in this frame */
 
 /* Entry of a 32x32 to 64x64 SNES map, sc = $2107-$210A */
 static inline uint16 *SNES_map_entry(int sc, int col, int row)

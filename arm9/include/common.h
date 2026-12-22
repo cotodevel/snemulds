@@ -23,7 +23,9 @@ GNU General Public License for more details.
 //#define SNEMUL_LOGGING
 
 //#define TIMER_Y	//isnt TIMER3 used for wifi? NO cant enable this here
-//#define IN_DTCM __attribute__((section(".dtcm")))
+/* For the small variables read at every line: alone among cold data, each one
+   missed the 4 KB data cache nearly every time. The DTCM also holds the stack. */
+#define IN_DTCM __attribute__((section(".dtcm")))
 //#define IN_ITCM __attribute__((section(".itcm")))
 
 #include "typedefsTGDS.h"
