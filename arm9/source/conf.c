@@ -72,6 +72,8 @@ typedef struct CONFIG
 #endif
    char *filename;                  /* where were we loaded from? */
    int dirty;                       /* has our data changed? */
+   char *block;                     /* the entries read from the file and their strings */
+   int block_size;
 } CONFIG;
 
 
@@ -147,6 +149,18 @@ void save_config_file()
 }
 
 
+/* free_config_part:
+ *  Frees an entry or a string of a config, unless it is a part of the block
+ *  of the file (see set_config), which is freed as a whole.
+ */
+static void free_config_part(CONFIG *cfg, void *part)
+{
+   if ((part) && (((char *)part < cfg->block) || ((char *)part >= cfg->block + cfg->block_size)))
+      TGDSARM9Free(part);
+}
+
+
+
 /* destroy_config:
  *  Destroys a config structure, writing it out to disk if the contents
  *  have changed.
@@ -168,14 +182,13 @@ static void destroy_config(CONFIG *cfg)
 	 prev = pos;
 	 pos = pos->next;
 
-	 if (prev->name)
-	    TGDSARM9Free(prev->name);
-
-	 if (prev->data)
-	    TGDSARM9Free(prev->data);
-
-	 TGDSARM9Free(prev);
+	 free_config_part(cfg, prev->name);
+	 free_config_part(cfg, prev->data);
+	 free_config_part(cfg, prev);
       }
+
+      if (cfg->block)
+	 TGDSARM9Free(cfg->block);
 
       TGDSARM9Free(cfg);
    }
@@ -254,6 +267,8 @@ static void init_config(int loaddata)
 	 system_config->head = NULL;
 	 system_config->filename = NULL;
 	 system_config->dirty = FALSE;
+	 system_config->block = NULL;
+	 system_config->block_size = 0;
       }
    }
 }
@@ -442,7 +457,8 @@ static void set_config(CONFIG **config, char *data, int length, char *filename)
    char name[256];
    char val[256];
    CONFIG_ENTRY **prev, *p;
-   int pos;
+   char *text;
+   int pos, entries, size;
 
    init_config(FALSE);
 
@@ -457,6 +473,8 @@ static void set_config(CONFIG **config, char *data, int length, char *filename)
 
    (*config)->head = NULL;
    (*config)->dirty = FALSE;
+   (*config)->block = NULL;
+   (*config)->block_size = 0;
 
    if (filename) {
       (*config)->filename = TGDSARM9Malloc(strlen(filename)+1);
@@ -466,31 +484,52 @@ static void set_config(CONFIG **config, char *data, int length, char *filename)
    else
       (*config)->filename = NULL;
 
+   /* Every line is kept, comments too: save_config writes them back. They all
+      go to one block: the allocator rounds each allocation up to 256 bytes, and
+      two or three of them per line made 270K out of a 10K file. */
+   entries = 0;
+   size = 0;
+   pos = 0;
+   while (pos < length) {
+      pos += get_line(data+pos, length-pos, name, val);
+      entries++;
+      size += strlen(name) + 1 + strlen(val) + 1;
+   }
+
+   if (!entries)
+      return;
+
+   size += entries * sizeof(CONFIG_ENTRY);
+   p = (CONFIG_ENTRY *)TGDSARM9Malloc(size);
+   if (!p)
+      return;
+
+   (*config)->block = (char *)p;
+   (*config)->block_size = size;
+   text = (char *)(p + entries);
+
    prev = &(*config)->head;
    pos = 0;
 
    while (pos < length) {
       pos += get_line(data+pos, length-pos, name, val);
 
-      p = (CONFIG_ENTRY *)TGDSARM9Malloc(sizeof(CONFIG_ENTRY));
-      if (!p)
-	 return;
-
       if (name[0]) {
-	 p->name = TGDSARM9Malloc(strlen(name)+1);
-	 if (p->name)
-	    strcpy(p->name, name);
+	 p->name = text;
+	 strcpy(text, name);
+	 text += strlen(name) + 1;
       }
       else
 	 p->name = NULL;
 
-      p->data = TGDSARM9Malloc(strlen(val)+1);
-      if (p->data)
-	 strcpy(p->data, val);
+      p->data = text;
+      strcpy(text, val);
+      text += strlen(val) + 1;
 
       p->next = NULL;
       *prev = p;
       prev = &p->next;
+      p++;
    }
 }
 
@@ -1028,8 +1067,7 @@ void set_config_string(char *section, char *name, char *val)
       if (p) {
 	 if ((val) && (*val)) {
 	    /* modify existing variable */
-	    if (p->data)
-	       TGDSARM9Free(p->data);
+	    free_config_part(the_config, p->data);
 
 	    p->data = TGDSARM9Malloc(strlen(val)+1);
 	    if (p->data)
@@ -1037,18 +1075,15 @@ void set_config_string(char *section, char *name, char *val)
 	 }
 	 else {
 	    /* delete variable */
-	    if (p->name)
-	       TGDSARM9Free(p->name);
-
-	    if (p->data)
-	       TGDSARM9Free(p->data);
+	    free_config_part(the_config, p->name);
+	    free_config_part(the_config, p->data);
 
 	    if (prev)
 	       prev->next = p->next;
 	    else
 	       the_config->head = p->next;
 
-	    TGDSARM9Free(p);
+	    free_config_part(the_config, p);
 	 }
       }
       else {

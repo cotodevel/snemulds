@@ -71,6 +71,8 @@ typedef struct CONFIG
 #endif
 	sint8 *filename;                  // where were we loaded from? 
 	int dirty;                       // has our data changed? 
+	sint8 *block;                     // the entries read from the file and their strings 
+	int block_size;
 }CONFIG;
 
 
