@@ -1665,13 +1665,31 @@ int		map_duplicate4(int snes_block)
 }
 
 
+/* Were the tiles of the plane converted since they last changed?
+   draw_plane_body() marks every 8 KB block of the base (two of them for 4
+   colors, four for 16) and check_tile() clears the mark of a block whose
+   tile changed, when the tile is not queued. Only the first block was
+   checked: Star Fox sends its 21 KB picture to three blocks, more tiles than
+   the queue holds, and those of the other blocks were not converted. */
+static inline int plane_tiles_drawn(int bg, int bg_mode)
+{
+	int	z = GFX.tile_address[bg] >> 13;
+	int	n = bg_mode == 4 ? 4 : bg_mode == 2 ? 2 : 1;
+	int	k;
+
+	for (k = 0; k < n; k++)
+		if (!(GFX.tiles_def[(z + k) & 7] & (1 << bg)))
+			return 0;
+	return 1;
+}
+
 void draw_plane_32_30(unsigned char bg, unsigned char bg_mode)
 {
   int nb_tilex, nb_tiley;
   int tile_size;
   int moved = plane_check(bg);
   if (!moved && (GFX.map_def[GFX.map_slot[bg]] & (1<<bg)) &&
-  	  (GFX.tiles_def[GFX.tile_address[bg]>>13] & (1<<bg)))
+  	  plane_tiles_drawn(bg, bg_mode))
   {
   	if (!(PPU_PORT[0x05]&(0x10 << bg)))
   	{
@@ -1731,7 +1749,7 @@ void draw_plane_64_30(unsigned char bg, unsigned char bg_mode)
   int moved = plane_check(bg);
   if (!moved && (GFX.map_def[GFX.map_slot[bg]]   & (1<<bg)) &&
   	  (GFX.map_def[GFX.map_slot[bg]+1] & (1<<bg)) &&
-  	  (GFX.tiles_def[GFX.tile_address[bg]>>13] & (1<<bg)))
+  	  plane_tiles_drawn(bg, bg_mode))
   {
   	if (!(PPU_PORT[0x05]&(0x10 << bg)))
   	{
@@ -1779,7 +1797,7 @@ void draw_plane_32_60(unsigned char bg, unsigned char bg_mode)
 
   if (!moved && (GFX.map_def[GFX.map_slot[bg]]   & (1<<bg)) &&
   	  (GFX.map_def[GFX.map_slot[bg]+1] & (1<<bg)) && 
-  	  (GFX.tiles_def[GFX.tile_address[bg]>>13] & (1<<bg)))
+  	  plane_tiles_drawn(bg, bg_mode))
   {
   	if (!(PPU_PORT[0x05]&(0x10 << bg)))
   	{
@@ -1823,7 +1841,7 @@ void draw_plane_64_60(unsigned char bg, unsigned char bg_mode)
   	  (GFX.map_def[GFX.map_slot[bg]+1] & (1<<bg)) && 
   	  (GFX.map_def[GFX.map_slot[bg]+2] & (1<<bg)) &&
   	  (GFX.map_def[GFX.map_slot[bg]+3] & (1<<bg)) &&
-  	  (GFX.tiles_def[GFX.tile_address[bg]>>13] & (1<<bg)))
+  	  plane_tiles_drawn(bg, bg_mode))
   {
   	if (!(PPU_PORT[0x05]&(0x10 << bg)))
   	{
