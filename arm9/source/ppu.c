@@ -2629,6 +2629,9 @@ void	PPU_show_lines(void)
 	show_lines(GFX.lineInfo);
 }
 
+/* In the ITCM: runs at every line of the DS, its code and its constants were
+   out of the caches each time. */
+__attribute__((section(".itcm")))
 void	PPU_updateGFX(int line)
 {
 	t_GFX_lineInfo *l = &LineShown[line];
