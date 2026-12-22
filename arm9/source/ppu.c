@@ -598,6 +598,23 @@ void check_tile()
   		else
   			leave = 0;	/* 256 colors: not queued, converted again when drawn */
   	}
+  	/* Another zone may hold the tile too, with another base: Star Fox shows
+  	   its 3D picture from $0000 or from $6000 by turns, the 8 KB at $6000
+  	   are in both zones, and the slots of the block name only the last one.
+  	   The other copy stayed as it was (a piece of an older picture, one
+  	   picture in two): the flags are cleared instead. */
+  	for (k = 2; k < 8 && leave; k++)
+  	{
+  		t_TileZone *tz = &TileZones[k];
+  		int s;
+
+  		if (!tz->depth || (uint32)((addr - tz->base) & 0xFFFF) >= (uint32)tz->depth * 8192)
+  			continue;
+  		for (s = 0; s < n && seen[s] != tz; s++)
+  			;
+  		if (s == n)
+  			leave = 0;
+  	}
   	if (n && leave)
   		return;
   }
