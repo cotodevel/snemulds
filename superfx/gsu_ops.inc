@@ -60,9 +60,31 @@
                 /* two very common loops are run as a block */
                 if (pipe == 0x4C && code[pc] == 0x3C)
                 {
-                    left -= 2 * plot_span(r, left - 1, code + pc, colr, por, scbase,
-                                          (nplanes << 8) | (height_mode << 4) | tile_shift);
-                    zs = r[12];
+                    const uint32_t screen = (nplanes << 8) | (height_mode << 4) | tile_shift;
+                    uint32_t k = 0;
+
+                    if (r[13] == 0xA75C)    /* the polygons of Star Fox */
+                    {
+                        poly_state ps;
+
+                        ps.cy = cy;
+                        ps.ov = ov;
+                        k = poly_scanlines(r, left - 1, code + pc, colr, por, scbase, screen, &ps);
+                        if (k != 0)
+                        {
+                            left -= k;
+                            pipe = ps.pipe;
+                            pc = ps.pc;
+                            zs = ps.zs;
+                            cy = ps.cy;
+                            ov = ps.ov;
+                        }
+                    }
+                    if (k == 0)
+                    {
+                        left -= 2 * plot_span(r, left - 1, code + pc, colr, por, scbase, screen);
+                        zs = r[12];
+                    }
                 }
                 else if (pipe == 0xD1 && code[pc] == 0x31)
                 {

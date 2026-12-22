@@ -107,6 +107,7 @@ typedef struct gsu_core
 } gsu_core;
 
 static gsu_core gsu GSU_DATA;
+static const uint8_t *poly_found;     /* see poly_scanlines() */
 
 #ifdef GSU_ASM
 #include <stddef.h>
@@ -193,6 +194,7 @@ int gsu_reset(const gsu_config *cfg)
         return -1;
 
     memset(&gsu, 0, sizeof(gsu));
+    poly_found = NULL;
     gsu.io = cfg->io;
     gsu.ram = cfg->ram;
     gsu.ram_mask = cfg->ram_size - 1;
@@ -421,27 +423,19 @@ static int loop_is_fixed(const uint8_t *loop, uint32_t pc, uint32_t n)
 }
 
 /*
- * R13 points to a LOOP followed by PLOT: a horizontal line of one colour. One
- * pass is PLOT, LOOP. 'screen' holds the number of bitplanes, the height mode
- * and the tile size, see pixel_offset().
+ * 'total' PLOTs on row y from column x, R1 counting up: a horizontal line of
+ * one colour. 'screen' holds the number of bitplanes, the height mode and the
+ * tile size, see pixel_offset().
  */
-static GSU_SEPARATE uint32_t plot_span(uint32_t *r, uint32_t left, const uint8_t *loop,
-                                       uint32_t colr, uint32_t por, uint32_t scbase,
-                                       uint32_t screen)
+static void plot_run(uint32_t x, uint32_t y, uint32_t total, uint32_t colr,
+                     uint32_t por, uint32_t scbase, uint32_t screen)
 {
     const uint32_t nplanes = screen >> 8, tile_shift = screen & 15;
     const uint32_t layout = (por & POR_OBJ) ? 3 : (screen >> 4) & 15;
-    const uint32_t y = r[2] & 0xFF;
     uint32_t drawn = 0xFF;          /* pixels of a byte that are not transparent */
     uint32_t c0 = colr, c1 = colr;  /* colours of the even and the odd columns   */
-    uint32_t x, n, total, p;
+    uint32_t n, p;
     uint8_t  fill[8];
-
-    if (!loop_is_fixed(loop, r[13], 2) || loop[1] != 0x4C)
-        return 0;
-    total = r[12] - 1;
-    if (total > left / 2)
-        total = left / 2;
 
     if (nplanes != 8)
     {
@@ -464,7 +458,6 @@ static GSU_SEPARATE uint32_t plot_span(uint32_t *r, uint32_t left, const uint8_t
         for (p = 0; p < nplanes; p++)
             fill[p] = (uint8_t)((((c0 >> p) & 1) ? 0xAA : 0) | (((c1 >> p) & 1) ? 0x55 : 0));
 
-        x = r[1] & 0xFF;
         for (n = total; n != 0; )
         {
             const uint32_t a = scbase + pixel_offset(x, y, layout, tile_shift);
@@ -487,9 +480,184 @@ static GSU_SEPARATE uint32_t plot_span(uint32_t *r, uint32_t left, const uint8_t
             n -= count;
         }
     }
+}
+
+/*
+ * R13 points to a LOOP followed by PLOT: a horizontal line. One pass is PLOT,
+ * LOOP.
+ */
+static GSU_SEPARATE uint32_t plot_span(uint32_t *r, uint32_t left, const uint8_t *loop,
+                                       uint32_t colr, uint32_t por, uint32_t scbase,
+                                       uint32_t screen)
+{
+    uint32_t total;
+
+    if (!loop_is_fixed(loop, r[13], 2) || loop[1] != 0x4C)
+        return 0;
+    total = r[12] - 1;
+    if (total > left / 2)
+        total = left / 2;
+    plot_run(r[1] & 0xFF, r[2] & 0xFF, total, colr, por, scbase, screen);
     r[1] = (r[1] + total) & 0xFFFF;
     r[12] -= total;
     return total;
+}
+
+/*
+ * Star Fox fills its polygons with one routine, run once per scanline (here
+ * at 01:A752, R13 = A75C):
+ *
+ *   +0   FROM R7; TO R1; HIB       R1 = left edge
+ *        FROM R9; HIB              R0 = right edge
+ *        TO R12; SUB R1
+ *        BMI +12; INC R12          no span when the right edge is on the left
+ *   +10  LOOP; PLOT                the span
+ *   +12  WITH R7; ADD R8           next left edge
+ *        BPL +26; DEC R11
+ *        IWT R0,#0800; ADD R7      below 0: set to 0 unless under -0x800
+ *        BMI +26; NOP
+ *        IBT R7,#00
+ *   +26  WITH R9; ADD R10          the same for the right edge, with R3
+ *        ...
+ *   +40  FROM R11; AND R3
+ *        BNE +0; INC R2            next row while R11 and R3 are not 0
+ *   +45  the end
+ *
+ * Called at the LOOP of the span, taken, its PLOT waiting in the pipe. Ends
+ * that span, runs the following rows, each one whole, within 'left'
+ * instructions, and stops at +0 or at +45, in the state of the instructions
+ * run one by one. Returns how many instructions: 0 when the code is not this
+ * routine or when the first row does not fit.
+ */
+static const uint8_t poly_code[45] =
+{
+    0xB7, 0x11, 0xC0, 0xB9, 0xC0, 0x1C, 0x61, 0x0B, 0x03, 0xDC, 0x3C, 0x4C,
+    0x27, 0x58, 0x0A, 0x0A, 0xEB, 0xF0, 0x00, 0x08, 0x57, 0x0B, 0x03, 0x01,
+    0xA7, 0x00, 0x29, 0x5A, 0x0A, 0x0A, 0xE3, 0xF0, 0x00, 0x08, 0x59, 0x0B,
+    0x03, 0x01, 0xA9, 0x00, 0xBB, 0x73, 0x08, 0xD4, 0xD2
+};
+
+typedef struct poly_state { uint32_t pipe, pc, zs, cy, ov; } poly_state;
+
+/* ADD of the GSU: result and flags */
+#define POLY_ADD(d, s, o) \
+    do { \
+        v = (s) + (o); \
+        cy = v >> 16; \
+        ov = ~((s) ^ (o)) & ((s) ^ v) & 0x8000; \
+        (d) = v & 0xFFFF; \
+    } while (0)
+
+/* One edge: WITH Re; ADD Rd; BPL; DEC Rc; IWT R0,#0800; ADD Re; BMI; NOP; IBT Re,#00 */
+#define POLY_EDGE(e, d, c) \
+    do { \
+        POLY_ADD(e, e, d); \
+        c = (c - 1) & 0xFFFF; \
+        t += 4; \
+        if (e & 0x8000) \
+        { \
+            POLY_ADD(r0, 0x800u, e); \
+            t += 4; \
+            if (!(r0 & 0x8000)) \
+            { \
+                e = 0; \
+                t++; \
+            } \
+        } \
+    } while (0)
+
+#ifdef GSU_POLY_STATS
+uint32_t gsu_poly_calls, gsu_poly_rows, gsu_poly_steps;
+#endif
+
+static GSU_SEPARATE uint32_t poly_scanlines(uint32_t *r, uint32_t left, const uint8_t *loop,
+                                            uint32_t colr, uint32_t por, uint32_t scbase,
+                                            uint32_t screen, poly_state *st)
+{
+    const uint8_t *const base = loop - 10;
+    const uint32_t pc0 = r[13] - 10;
+    uint32_t used = 0, first = 1, i;
+
+#ifdef GSU_POLY_STATS
+    gsu_poly_calls++;
+#endif
+
+    if (base != poly_found)
+    {
+        if (r[13] < 10 || !loop_is_fixed(base, pc0, sizeof poly_code + 1))
+            return 0;
+        for (i = 0; i < sizeof poly_code; i++)
+            if (base[i] != poly_code[i])
+                return 0;
+        poly_found = base;
+    }
+
+    for (;;)
+    {
+        uint32_t r0 = r[0], r1 = r[1], r2 = r[2], r3 = r[3], r7 = r[7], r9 = r[9];
+        uint32_t r11 = r[11], r12 = r[12];
+        uint32_t cy = st->cy, ov = st->ov, v, t, x = 0, npix = 0;
+
+        if (first)
+        {
+            npix = r12 + 1;         /* the PLOT in the pipe, then R12 passes */
+            t = 2 * r12 + 1;
+        }
+        else
+        {
+            r1 = r7 >> 8;
+            r0 = r9 >> 8;
+            v = r0 - r1;
+            cy = ((v >> 16) & 1) ^ 1;
+            ov = (r0 ^ r1) & (r0 ^ v) & 0x8000;
+            r12 = ((v & 0xFFFF) + 1) & 0xFFFF;
+            t = 9;
+            if (!(v & 0x8000))
+            {
+                npix = r12;
+                t += 2 * npix;
+            }
+        }
+        if (npix != 0)
+        {
+            x = r1;
+            r1 = (r1 + npix) & 0xFFFF;
+            r12 = 0;
+        }
+        POLY_EDGE(r7, r[8], r11);
+        POLY_EDGE(r9, r[10], r3);
+        r0 = r11 & r3;
+        t += 4;
+        if (used + t > left)
+            break;
+
+        if (npix != 0)
+            plot_run(x & 0xFF, r2 & 0xFF, npix, colr, por, scbase, screen);
+        r2 = (r2 + 1) & 0xFFFF;
+        r[0] = r0; r[1] = r1; r[2] = r2; r[3] = r3; r[7] = r7; r[9] = r9;
+        r[11] = r11; r[12] = r12;
+        st->zs = r2;
+        st->cy = cy;
+        st->ov = ov;
+        used += t;
+        first = 0;
+#ifdef GSU_POLY_STATS
+        gsu_poly_rows++;
+        gsu_poly_steps += t;
+#endif
+        if (r0 == 0)
+        {
+            st->pipe = base[sizeof poly_code];
+            st->pc = (pc0 + sizeof poly_code + 1) & 0xFFFF;
+            return used;
+        }
+    }
+    if (!first)
+    {
+        st->pipe = base[0];
+        st->pc = (pc0 + 1) & 0xFFFF;
+    }
+    return used;
 }
 
 /*
