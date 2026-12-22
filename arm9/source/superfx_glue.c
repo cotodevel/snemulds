@@ -244,7 +244,14 @@ void SuperFX_setupSRAM(void)
 uint8 SuperFX_read(uint32 address)
 {
 	uint32 o = (address & 0xFFFF) - 0x3000;
-	uint8  b = GSU_io[o];
+	uint8  b;
+
+	/* a running program keeps its registers in the core */
+	if (o == GSU_IO_SFR || o == GSU_IO_SFR + 1)
+		gsu_sync_sfr();
+	else
+		gsu_sync();
+	b = GSU_io[o];
 
 	SuperFX_logio('r', o, b);
 	if (o == GSU_IO_SFR + 1)
@@ -291,6 +298,7 @@ static uint32 gsu_run_lockstep(uint32 steps)
 	uint32 n1, n2;
 	int dio, dcore, dram;
 
+	gsu_keep_state = 0;     /* each slice from the register image */
 	/* one slice out of 8: three copies of 128 KiB per slice are slow */
 	if (core > sizeof(ls_core0) || (ls_count++ & 7) != 0)
 	{
@@ -392,6 +400,7 @@ void SuperFX_write(uint32 address, uint8 value)
 {
 	uint32 o = (address & 0xFFFF) - 0x3000;
 
+	gsu_sync();     /* the image is up to date before it changes */
 	SuperFX_logio('w', o, value);
 	switch (o)
 	{
@@ -458,6 +467,7 @@ int SuperFX_saveState(FILE *f)
 {
 	static gsu_state_header h;   /* static: kept off the DTCM stack (file I/O) */
 
+	gsu_sync();
 	memset(&h, 0, sizeof(h));
 	h.magic = GSU_STATE_MAGIC;
 	h.ram_size = SUPERFX_RAM_SIZE;
@@ -505,6 +515,7 @@ void SuperFX_line(void)
 
 		uint32 now = SuperFX_clock();
 
+		gsu_sync();
 		CPU_pack();
 		snprintf(msg, sizeof(msg),
 		         /* melonDS cuts debug lines at 120 characters: short, positions first */

@@ -162,6 +162,11 @@ typedef char gsu_st_check_size[(sizeof(gsu_asm_state) == GSU_ST_SIZE) ? 1 : -1];
 static gsu_asm_state gsu_st GSU_DATA;
 int gsu_use_asm = 1;
 
+/* gsu_st holds the state of a running program between two slices: the
+   register image is not up to date, see gsu_sync(). 0 in the lockstep test. */
+static int gsu_live;
+int gsu_keep_state = 1;
+
 /* For the lockstep test (superfx_glue.c): the whole hidden state. */
 uint32_t gsu_core_size(void) { return sizeof(gsu); }
 void gsu_core_save(void *dst) { memcpy(dst, &gsu, sizeof(gsu)); }
@@ -196,6 +201,9 @@ int gsu_reset(const gsu_config *cfg)
         return -1;
 
     memset(&gsu, 0, sizeof(gsu));
+#ifdef GSU_ASM
+    gsu_live = 0;
+#endif
     poly_found = NULL;
     vtx_rot_found = vtx_proj_found = NULL;
     tex_found = NULL;
@@ -252,6 +260,19 @@ void gsu_cache_flush(void)
         gsu.io[GSU_IO_CBR] = 0;
         gsu.io[GSU_IO_CBR + 1] = 0;
     }
+#endif
+}
+
+/*
+ * A running program is kept in the state of the assembly loop from one slice
+ * to the next, and the register image is written at its STOP only: the host
+ * calls gsu_sync() before it reads or writes the image (or the hidden state).
+ */
+void gsu_sync(void)
+{
+#ifdef GSU_ASM
+    if (gsu_live)
+        gsu_run(0);
 #endif
 }
 
@@ -1124,6 +1145,29 @@ static GSU_SEPARATE uint32_t fill_words(uint32_t *r, uint32_t left, const uint8_
     return total;
 }
 
+/* SFR only, from the state kept by a running program (see gsu_sync()): the
+   65816 reads it again and again while it waits for the STOP. */
+void gsu_sync_sfr(void)
+{
+#ifdef GSU_ASM
+    if (gsu_live)
+    {
+        const gsu_asm_state *const st = &gsu_st;
+        const uint32_t zs = st->zs;
+        uint32_t sfr = st->sfr;
+
+        sfr &= ~(uint32_t)(GSU_SFR_Z | GSU_SFR_S | GSU_SFR_CY | GSU_SFR_OV
+                           | GSU_SFR_ALT1 | GSU_SFR_ALT2 | GSU_SFR_B);
+        if (FLAG_Z)  sfr |= GSU_SFR_Z;
+        if (FLAG_S)  sfr |= GSU_SFR_S;
+        if (st->cy)  sfr |= GSU_SFR_CY;
+        if (st->ov)  sfr |= GSU_SFR_OV;
+        sfr |= st->mode << 8;
+        WR16(gsu.io + GSU_IO_SFR, sfr);
+    }
+#endif
+}
+
 GSU_CODE
 uint32_t gsu_run(uint32_t max_steps)
 {
@@ -1146,6 +1190,27 @@ uint32_t gsu_run(uint32_t max_steps)
 
     if (io == NULL)
         return 0;
+
+#ifdef GSU_ASM
+    if (gsu_live)
+    {
+        /* the program goes on from the state of the last slice; with 0
+           steps (gsu_sync) or at the STOP, the image is written */
+        gsu_asm_state *const st = &gsu_st;
+
+        if (max_steps != 0)
+        {
+            st->left = max_steps;
+            gsu_asm_loop(st);
+            if (st->sfr & GSU_SFR_G)
+                return max_steps - st->left;
+        }
+        gsu_live = 0;
+        GSU_ST_LOCALS(GSU_ST_FROM)
+        memcpy(r, st->r, sizeof(r));
+        goto write_back;
+    }
+#endif
 
     /* ---- read the register image ---- */
     for (i = 0; i < 16; i++)
@@ -1220,6 +1285,7 @@ uint32_t gsu_run(uint32_t max_steps)
         gsu_asm_loop(st);
         GSU_ST_LOCALS(GSU_ST_FROM)
         memcpy(r, st->r, sizeof(r));
+        gsu_live = (sfr & GSU_SFR_G) && gsu_keep_state;
         goto write_back;
     }
 #endif

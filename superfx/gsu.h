@@ -131,6 +131,12 @@ typedef struct gsu_debug
     uint16_t last_ram_addr; /* address used by SBK                         */
 } gsu_debug;
 
+/* Writes the register image and the hidden state of a running program, kept
+   in the core between slices: to call before reading or writing them. */
+void gsu_sync(void);
+/* The same for SFR only. */
+void gsu_sync_sfr(void);
+
 void gsu_get_debug(gsu_debug *out);
 
 /*

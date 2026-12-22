@@ -76,6 +76,7 @@ uint32_t gsu_asm_exec(gsu_asm_state *st, uint32_t op);
 
 /* 1: gsu_run() uses the assembly loop. */
 extern int gsu_use_asm;
+extern int gsu_keep_state;     /* see gsu_sync() */
 #endif
 
 #endif
