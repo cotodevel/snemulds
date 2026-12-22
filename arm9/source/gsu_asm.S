@@ -305,32 +305,34 @@ op_bvs:
     DISPATCH
 
 @ LOOP. The loops run as a block (PLOT or INC R1 in the delay slot, the
-@ vertices of Star Fox) go to C.
+@ vertices of Star Fox) go to C, when taken.
 op_loop:
+    ldr     r0, [r4, #(GSU_ST_R + 12 * 4)]
+    sub     r0, r0, #1
+    U16     r0
+    cmp     r0, #0
+    beq     2f                      @ not taken
     cmp     r7, #0x4C
     cmpne   r7, #0xD1
     beq     op_slow
     cmp     r7, #0xDB
     cmpne   r7, #0x90
     bne     1f
-    ldr     r0, [r4, #(GSU_ST_R + 13 * 4)]
-    sub     r0, r0, #0x8900
-    subs    r0, r0, #0x6A           @ R13 = 896A: rotation
+    ldr     r2, [r4, #(GSU_ST_R + 13 * 4)]
+    sub     r2, r2, #0x8900
+    subs    r2, r2, #0x6A           @ R13 = 896A: rotation
     beq     op_slow
-    sub     r0, r0, #0x100
-    cmp     r0, #1                  @ R13 = 8A6B: projection
+    sub     r2, r2, #0x100
+    cmp     r2, #1                  @ R13 = 8A6B: projection
     beq     op_slow
-1:
-    ldr     r0, [r4, #(GSU_ST_R + 12 * 4)]
-    sub     r0, r0, #1
-    U16     r0
-    str     r0, [r4, #(GSU_ST_R + 12 * 4)]
+1:  str     r0, [r4, #(GSU_ST_R + 12 * 4)]
     mov     r10, r0
-    cmp     r0, #0
-    beq     end_insn
     ldr     r6, [r4, #(GSU_ST_R + 13 * 4)]
     CODE_WINDOW
     NEXT
+2:  str     r0, [r4, #(GSU_ST_R + 12 * 4)]
+    mov     r10, r0
+    b       end_insn
 
 @ JMP Rn; LJMP (ALT1) in C.
 op_jmp:
@@ -771,11 +773,11 @@ set_colour:
 1:  str     r0, [r4, #GSU_ST_COLR]
     b       end_insn
 
-@ GETC, RAMB (ALT2); ROMB (ALT3) in C
+@ GETC, RAMB (ALT2), ROMB (ALT3)
 op_getc:
-    and     r2, lr, #3                  @ r1 is kept for op_slow
+    and     r2, lr, #3
     cmp     r2, #3
-    beq     op_slow
+    beq     op_romb
     cmp     r2, #2
     ldrne   r0, [r4, #GSU_ST_ROMBUF]
     bne     set_colour
@@ -783,6 +785,28 @@ op_getc:
     and     r0, r0, #3
     mov     r0, r0, lsl #16
     str     r0, [r4, #GSU_ST_RAMBASE]
+    b       end_insn
+
+@ ROMB: the windows of the bank are 8 bytes apart in gsu.blk
+op_romb:
+    ldr     r0, [r4, r11]
+    and     r0, r0, #0x7F
+    ldr     r1, [r4, #GSU_ST_ROMBR]
+    ldr     r2, [r4, #GSU_ST_ROMB]
+    and     r1, r1, #0x7F
+    str     r0, [r4, #GSU_ST_ROMBR]
+    sub     r1, r0, r1
+    add     r2, r2, r1, lsl #3
+    str     r2, [r4, #GSU_ST_ROMB]
+    b       end_insn
+
+@ CACHE
+op_cache:
+    ldr     r0, [r4, #(GSU_ST_R + 15 * 4)]
+    bic     r0, r0, #0x0F
+    str     r0, [r4, #GSU_ST_CBR]
+    mov     r0, #1
+    str     r0, [r4, #GSU_ST_CACHE_ON]
     b       end_insn
 
 @ PLOT; RPIX (ALT1) in C. r11 and r12 are free: the instruction ends.
@@ -879,7 +903,7 @@ op_plot:
     .align  2
     .global gsu_asm_table
 gsu_asm_table:
-    .word   op_slow, op_nop, op_slow, op_lsr, op_rol, op_bra, op_bge, op_blt  @ 00 STOP, 02 CACHE
+    .word   op_slow, op_nop, op_cache, op_lsr, op_rol, op_bra, op_bge, op_blt  @ 00 STOP
     .word   op_bne, op_beq, op_bpl, op_bmi, op_bcc, op_bcs, op_bvc, op_bvs
     .rept   16
     .word   op_to                       @ 1x
