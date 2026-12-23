@@ -255,11 +255,33 @@ static int	FrameDelays;	/* drawing put off since the last one */
 IN_DTCM static uint32	FlipsSeen;		/* PPU_flips at the end of the last frame */
 IN_DTCM static int	FlipAge = 255;	/* frames since the last change of a tile base */
 
+/* SuperFXFrameSkip = 4: frames are skipped as with 2, but only while the game
+   is late. The delay is counted in 1/5 of a DS frame (1/60 s): a SNES frame is
+   worth 5, or 6 for a PAL game (1/50 s). Skipping starts 2 DS frames late and
+   ends once the delay is made up; older delay is forgotten. A game that changes
+   a tile base for each picture is drawn after each change even when not late:
+   the frames between two changes may show a picture half sent. */
+static __attribute__((noinline)) int frame_late(void)
+{
+	static int	last, delay, late;
+
+	delay += (GFX.DSFrame - last) * 5 - (SNES.NTSC ? 5 : 6);
+	last = GFX.DSFrame;
+	if (delay <= 0)
+		delay = late = 0;
+	else if (delay >= 2 * 5)
+		late = 1;
+	if (delay > 4 * 5)
+		delay = 4 * 5;
+	return late;
+}
+
 static __attribute__((noinline)) int frame_skip_end(void)
 {
 	int	big = DMA_vram_bytes >= 4096;
 	int	skip = CFG.SuperFX ? CFG.SuperFXFrameSkip : 0;
 	int	flip = PPU_flips != FlipsSeen;
+	int	late = skip != 4 || frame_late();
 
 	FlipsSeen = PPU_flips;
 	DMA_vram_bytes = 0;
@@ -276,6 +298,8 @@ static __attribute__((noinline)) int frame_skip_end(void)
 		FrameDelays = 0;
 		return drawn;
 	}
+	if (skip == 4)
+		skip = late ? 2 : 0;
 	if (!FrameLines)
 	{
 		if (--FrameSkipLeft <= 0)

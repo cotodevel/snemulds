@@ -233,7 +233,9 @@ void readOptionsFromConfig(char *section)
 	
 	CFG.EnableSRAM = get_config_int(section, "EnableSRAM", CFG.EnableSRAM);
 	CFG.ShowSpeed = get_config_int(section, "ShowSpeed", CFG.ShowSpeed);
-	CFG.SuperFXFrameSkip = get_config_int(section, "SuperFXFrameSkip", 2) & 3;	// 1 frame in 3 is drawn; 0 = every frame
+	CFG.SuperFXFrameSkip = get_config_int(section, "SuperFXFrameSkip", 4);	// 0 = every frame is drawn; 4 = skip only when late
+	if (CFG.SuperFXFrameSkip < 0 || CFG.SuperFXFrameSkip > 4)
+		CFG.SuperFXFrameSkip = 4;
 }
 
 void saveOptionsToConfig(char *section)

@@ -50,8 +50,8 @@ snemul.cfg:
 	Optionally, you can rebuild it from the "Options" tab, (overwriting the older one) through the button "Config: Reset now" anytime.
 	This, because an invalid snemul.cfg may cause known games to not boot anymore, so you can rebuild it anytime without requiring a PC.
 	ShowSpeed = 1 in the [Global] section shows the emulation speed (in %) at the bottom left of the main menu.
-	SuperFXFrameSkip = 0 to 3 in the [Global] section: SNES frames not drawn after a drawn one, in the SuperFX games only (Star Fox, Yoshi's Island...).
-	2 when the line is missing; 0 draws every frame, slower.
+	SuperFXFrameSkip = 0 to 4 in the [Global] section: SNES frames not drawn after a drawn one, in the SuperFX games only (Star Fox, Yoshi's Island...).
+	0 draws every frame, slower. 4, or no line: frames are skipped only while the game is late.
 
 #################################################################################################
 Changelog:
