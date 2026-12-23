@@ -157,18 +157,16 @@ next_cross:
     CODE_WINDOW
     bx      r2
 
-@ The opcode in r1, through the C code.
+@ STOP, through the C code.
+op_stop:
+    mov     r1, #0x00
+    b       op_slow
+@ LOOP run as a block, through the C code.
+loop_slow:
+    mov     r1, #0x3C
+@ The opcode in r1, through the C code. The callers set r1: the byte before
+@ r[15] is not the opcode after a jump (delay slot).
 op_slow:
-    ldr     r0, [r4, #(GSU_ST_R + 15 * 4)]     @ the opcode is the byte before r[15]
-    sub     r0, r0, #1
-    mov     r0, r0, lsl #16
-    mov     r0, r0, lsr #16
-    ldr     r1, [r4, #GSU_ST_PRG]
-    tst     r0, #0x8000
-    ldreq   r1, [r1]
-    ldrne   r1, [r1, #4]
-    subne   r1, r1, #0x8000
-    ldrb    r1, [r1, r0]
     SAVE_STATE
     mov     r0, r4
     bl      gsu_asm_exec
@@ -322,17 +320,17 @@ op_loop:
     beq     2f                      @ not taken
     cmp     r7, #0x4C
     cmpne   r7, #0xD1
-    beq     op_slow
+    beq     loop_slow
     cmp     r7, #0xDB
     cmpne   r7, #0x90
     bne     1f
     ldr     r2, [r4, #(GSU_ST_R + 13 * 4)]
     sub     r2, r2, #0x8900
     subs    r2, r2, #0x6A           @ R13 = 896A: rotation
-    beq     op_slow
+    beq     loop_slow
     sub     r2, r2, #0x100
     cmp     r2, #1                  @ R13 = 8A6B: projection
-    beq     op_slow
+    beq     loop_slow
 1:  str     r0, [r4, #(GSU_ST_R + 12 * 4)]
     mov     r10, r0
     ldr     r6, [r4, #(GSU_ST_R + 13 * 4)]
@@ -345,6 +343,7 @@ op_loop:
 @ JMP Rn; LJMP (ALT1) in C.
 op_jmp:
     tst     lr, #MODE_ALT1
+    orrne   r1, r3, #0x90
     bne     op_slow
     ldr     r6, [r4, r3, lsl #2]
     CODE_WINDOW
@@ -820,6 +819,7 @@ op_cache:
 @ PLOT; RPIX (ALT1) in C. r11 and r12 are free: the instruction ends.
 op_plot:
     tst     lr, #MODE_ALT1
+    movne   r1, #0x4C
     bne     op_slow
     ldr     r0, [r4, #(GSU_ST_R + 1 * 4)]
     ldr     r1, [r4, #(GSU_ST_R + 2 * 4)]
@@ -911,7 +911,7 @@ op_plot:
     .align  2
     .global gsu_asm_table
 gsu_asm_table:
-    .word   op_slow, op_nop, op_cache, op_lsr, op_rol, op_bra, op_bge, op_blt  @ 00 STOP
+    .word   op_stop, op_nop, op_cache, op_lsr, op_rol, op_bra, op_bge, op_blt  @ 00 STOP
     .word   op_bne, op_beq, op_bpl, op_bmi, op_bcc, op_bcs, op_bvc, op_bvs
     .rept   16
     .word   op_to                       @ 1x
