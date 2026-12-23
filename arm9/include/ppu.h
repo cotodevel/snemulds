@@ -149,6 +149,7 @@ extern void	PPU_show_lines(void);
 extern volatile int PPU_line_dma;
 extern void	PPU_line_hblank(void);
 extern void	PPU_line_vblank(void);
+extern void	PPU_line_vcount(void);
 extern void	PPU_line_handle_BG3();
 extern void	PPU_line_render();
 extern void	PPU_line_render_scaled();

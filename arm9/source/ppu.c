@@ -2634,11 +2634,18 @@ IN_DTCM static t_GFX_lineInfo *LineShown = LineBuf[0];
  *
  * Not done by DMA, the interrupt stays for the frame (LineTab.ok = 0): a
  * change of sprite bank below line 0, the bilinear filter of the scaled
- * modes, two palette layouts in one frame, five columns that change (the DS
- * has four channels).
+ * modes, five columns that change (the DS has four channels), more than
+ * LAY_MAX palette layouts.
+ *
+ * A frame with several palette layouts (mode 1 above mode 7, ...) keeps two
+ * interrupts for each change, see linelay_sync(): the palette has to change
+ * in the H-blank of one line, and the H-blank interrupt cannot be asked for
+ * one line only. The V-count interrupt comes at the start of that line and
+ * lets one H-blank interrupt through.
  */
 enum { LC_BG, LC_AFF, LC_DCR, LC_BLD, LC_BACK, LC_NB };
 #define LR_NB	13		/* words of registers: 6 + 4 + 1 + 1 + 1 */
+#define LAY_MAX	6		/* palette layouts in a frame */
 
 #define LDMA_BUF(b)		(0x0689C000 + (b) * 0x4000)
 #define LDMA_GO			(0x80000000u | (2 << 27) | (1 << 25))	/* on, at each H-blank, repeat */
@@ -2665,7 +2672,9 @@ typedef struct {
 	uint8	ok;				/* shown by DMA */
 	uint8	vary;			/* columns with a table */
 	uint8	set;			/* columns that a line writes */
-	signed char	layout;	/* palette layout, -1: every line is blank */
+	uint8	nlay;			/* palette layouts, 0: every line is blank */
+	uint8	lay[LAY_MAX];
+	uint8	layline[LAY_MAX];	/* first line of each, 0 for the first one */
 	signed char	bank;	/* sprite bank set at line 0, -1: none (sint8 is not signed here) */
 } t_LineTab;
 
@@ -2684,7 +2693,7 @@ typedef char t_GFX_lineInfo_check[(sizeof(t_GFX_lineInfo) == 56 &&
 	__builtin_offsetof(t_GFX_lineInfo, CY) == 52) ? 1 : -1];
 
 #ifdef LINE_DMA_STATS
-static uint32 LineStat[16];	/* 0 built, 1 by DMA, 2-5 why not, 6 columns seen, 8-12 by channels */
+static uint32 LineStat[16];	/* 0 built, 1 by DMA, 2-5 why not, 6 columns seen, 7 several layouts, 8-12 by channels */
 #define LINE_STAT(i)	(LineStat[i]++)
 #else
 #define LINE_STAT(i)
@@ -2717,7 +2726,7 @@ static int linedma_build(const t_GFX_lineInfo *l, int b)
 	uint32 base = LDMA_BUF(b);
 	uint32 cur[LR_NB], vary = 0, set = 0;
 	uint8 first[LC_NB];
-	int y, c, i, layout = -1, bank = -1;
+	int y, c, i, nlay = 0, bank = -1;
 
 	LINE_STAT(0);
 	t->ok = 0;
@@ -2751,12 +2760,17 @@ static int linedma_build(const t_GFX_lineInfo *l, int b)
 		{
 			int lay = mode == 0 ? 0 : mode == 1 ? 1 : 2;
 
-			if (layout < 0)
-				layout = lay;
-			else if (layout != lay)
+			if (!nlay)
+				t->lay[nlay++] = lay, t->layline[0] = 0;
+			else if (t->lay[nlay-1] != lay && y < 191)	/* row 191 is never shown */
 			{
-				LINE_STAT(4);
-				return 0;
+				if (nlay == LAY_MAX)
+				{
+					LINE_STAT(4);
+					return 0;
+				}
+				t->lay[nlay] = lay;
+				t->layline[nlay++] = y;
 			}
 			LSET(10, w[3], LC_DCR);
 			LSET(12, w[8] & 0xFFFF, LC_BACK);
@@ -2830,11 +2844,12 @@ static int linedma_build(const t_GFX_lineInfo *l, int b)
 	memcpy(LineRegsEnd, cur, sizeof(cur));
 	t->vary = vary;
 	t->set = set;
-	t->layout = layout;
+	t->nlay = nlay;
 	t->bank = bank;
 	t->ok = 1;
 #ifdef LINE_DMA_STATS
 	LineStat[1]++;
+	LineStat[7] += nlay > 1;
 	LineStat[6] |= vary;
 	for (c = i = 0; c < LC_NB; c++)
 		i += (vary >> c) & 1;
@@ -2873,6 +2888,58 @@ static void linedma_write(const t_LineTab *t, uint32 base, int r)
 	}
 }
 
+/*
+ * The palette layout of the row that is in the registers, and the interrupt
+ * for the next change of layout in the frame. The first line of a layout is
+ * row y: the DMA sets its registers in the H-blank of line y, the palette
+ * must change in that H-blank too. Called with the interrupts masked, at any
+ * time: by the V-blank interrupt (first layout, V-count interrupt asked at
+ * line y), by the V-count one (start of line y: lets the next H-blank
+ * interrupt through), by the H-blank one (sets the layout, asks for the next
+ * change) and when a table starts in the middle of the screen.
+ */
+static void linelay_sync(const t_LineTab *t)
+{
+	uint32 s0, s1, ie;
+	int n, r, k, lay, next;
+
+	do
+	{
+		s0 = *(vuint32 *)0x04000004;	/* DISPSTAT, VCOUNT */
+		n = ((s0 >> 16) & 0x1FF) + ((s0 >> 1) & 1);	/* row of the next H-blank */
+		if (n >= 192)
+			n = 0;
+		r = n ? n - 1 : 0;				/* row in the registers */
+		lay = PalLayout;
+		next = 0;
+		for (k = 0; k < t->nlay; k++)
+		{
+			if (t->layline[k] > r)
+			{
+				next = t->layline[k];
+				break;
+			}
+			lay = t->lay[k];
+		}
+		ie = REG_IE & ~(IRQ_HBLANK | IRQ_VCOUNT);
+		if (next && next == n && !(s0 & 2))	/* this line: its H-blank comes */
+		{
+			REG_IF = IRQ_HBLANK;
+			ie |= IRQ_HBLANK;
+		}
+		else if (next)
+		{
+			REG_DISPSTAT = (REG_DISPSTAT & 0x38) | (next << 8);
+			REG_IF = IRQ_VCOUNT;
+			ie |= IRQ_VCOUNT;
+		}
+		REG_IE = ie;
+		s1 = *(vuint32 *)0x04000004;
+	} while ((s0 ^ s1) & 0x01FF0002);	/* another line or H-blank meanwhile: again */
+	if (lay != PalLayout)
+		PPU_set_layout(lay);
+}
+
 /* Starts the channels of the table at the line the DS is drawing, interrupts
    masked. A H-blank DMA runs on lines 0-191 only: the V-blank interrupt
    calls this again for each DS frame. */
@@ -2906,22 +2973,32 @@ static void linedma_arm(const t_LineTab *t)
 	linedma_write(t, base, n ? n - 1 : 0);
 	if (!n && t->bank >= 0)
 		PPU_set_sprites_bank(t->bank);
+	linelay_sync(t);
 }
 
-/* H-blank interrupt while PPU_line_dma: starts the table that waits, then no
-   more H-blank interrupt. */
+/* H-blank interrupt while PPU_line_dma: starts the table that waits, or
+   changes the palette layout; then no more H-blank interrupt. */
 void PPU_line_hblank(void)
 {
 	t_LineTab *t = LineDmaNew;
 
 	REG_IE &= ~IRQ_HBLANK;
-	if (!t)
-		return;
-	LineDmaNew = NULL;
-	if (t->layout >= 0 && t->layout != PalLayout)
-		PPU_set_layout(t->layout);
-	LineDmaOn = t;
-	linedma_arm(t);
+	if (t)
+	{
+		LineDmaNew = NULL;
+		LineDmaOn = t;
+		linedma_arm(t);
+	}
+	else if (LineDmaOn)
+		linelay_sync(LineDmaOn);
+}
+
+/* V-count interrupt: the line where the palette layout changes starts. A
+   table that waits has its own layouts and starts at the next H-blank. */
+void PPU_line_vcount(void)
+{
+	if (PPU_line_dma && LineDmaOn && !LineDmaNew)
+		linelay_sync(LineDmaOn);
 }
 
 /* V-blank interrupt. */
@@ -2936,10 +3013,10 @@ void PPU_line_vblank(void)
 		if (++n == 600)
 		{
 			n = 0;
-			autotest_log("LDMA built %lu dma %lu bank %lu bilin %lu layout %lu cols %lu vary %02lX chans %lu %lu %lu %lu %lu",
+			autotest_log("LDMA built %lu dma %lu bank %lu bilin %lu layout %lu cols %lu vary %02lX lays %lu chans %lu %lu %lu %lu %lu",
 				(unsigned long)LineStat[0], (unsigned long)LineStat[1], (unsigned long)LineStat[2],
 				(unsigned long)LineStat[3], (unsigned long)LineStat[4], (unsigned long)LineStat[5],
-				(unsigned long)LineStat[6], (unsigned long)LineStat[8], (unsigned long)LineStat[9],
+				(unsigned long)LineStat[6], (unsigned long)LineStat[7], (unsigned long)LineStat[8], (unsigned long)LineStat[9],
 				(unsigned long)LineStat[10], (unsigned long)LineStat[11], (unsigned long)LineStat[12]);
 			memset(LineStat, 0, sizeof(LineStat));
 		}
@@ -2987,6 +3064,7 @@ static void show_lines(const t_GFX_lineInfo *lines)
 				DMAXCNT(ch) = 0;
 			LineDmaChans = 0;
 			LineDmaOn = NULL;
+			REG_IE &= ~IRQ_VCOUNT;	/* of a change of layout */
 		}
 	}
 	PPU_line_dma = LineTab[b].ok;
