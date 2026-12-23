@@ -594,6 +594,7 @@ void	W420B(uint32 addr, uint32 value)
                  if (value & 0x80) DMA_transfert(7);
                  DMA_PORT[0x0B] = value;
 }
+extern void HDMA_frame_check(void);	/* engine.c */
 __attribute__((section(".itcm")))
 void	W420C(uint32 addr, uint32 value)
 {
@@ -606,6 +607,7 @@ void	W420C(uint32 addr, uint32 value)
                  if (value & 0x40) HDMA_transfert(6);
                  if (value & 0x80) HDMA_transfert(7);
                  DMA_PORT[0x0C] = value;
+                 HDMA_frame_check();
 }                 
                  
 __attribute__((section(".itcm")))

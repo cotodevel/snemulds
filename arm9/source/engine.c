@@ -250,6 +250,37 @@ static __attribute__((noinline)) void draw_frame(void)
    4 frames were shown 1 or 2 steps long, a jerky motion when the game
    slowed down. Back to the fixed step when no change came for 8 frames. */
 IN_DTCM static int	FrameLines = 1;		/* the lines of this frame are drawn */
+
+/* HDMA on a frame that is not drawn: left out when every channel writes a
+   register that only sets the picture of the line (brightness, scrolls, window
+   edges; Star Fox: $2100, $210F, $2126, $2127, a new value at every line).
+   Other registers have effects that last (BG mode, tile and map bases:
+   Yoshi's Island title), their HDMA always runs. */
+IN_DTCM static int	HdmaRuns = 1;
+
+static int hdma_display_only(void)
+{
+	static const uint8 span[8] = { 0, 1, 0, 1, 3, 1, 0, 1 };
+	int	i, r, sel = DMA_PORT[0x0C];
+
+	for (i = 0; i < 8; i++)
+		if (sel & (1 << i))
+		{
+			int first = DMA_PORT[0x101+i*0x10];
+			int last = first + span[DMA_PORT[0x100+i*0x10]&7];
+
+			for (r = first; r <= last; r++)
+				if (!(r == 0x00 || (r >= 0x0D && r <= 0x14) || (r >= 0x26 && r <= 0x29)))
+					return 0;
+		}
+	return 1;
+}
+
+/* At the end of a frame, and when $420C changes the channels. */
+void HDMA_frame_check(void)
+{
+	HdmaRuns = FrameLines || !hdma_display_only();
+}
 static int	FrameSkipLeft;	/* frames still not drawn */
 static int	FrameDelays;	/* drawing put off since the last one */
 IN_DTCM static uint32	FlipsSeen;		/* PPU_flips at the end of the last frame */
@@ -404,7 +435,7 @@ int go()
     {    
       /* HDMA also runs while the screen is blanked: Star Fox turns the
          screen on with a HDMA table for $2100 */
-      if (DMA_PORT[0x0C] && CFG.BG_Layer&0x80)
+      if (HdmaRuns && DMA_PORT[0x0C] && CFG.BG_Layer&0x80)
         HDMA_write();
       SNES.HDMA_line++;
 
@@ -423,7 +454,9 @@ int go()
     	
       // V_blank
       SNES.v_blank = 0; DMA_PORT[0x10] = 0;
-      if (DMA_PORT[0x0C] && CFG.BG_Layer&0x80) {
+      int drawn = frame_skip_end();	/* sets FrameLines for the next frame */
+      HDMA_frame_check();
+      if (HdmaRuns && DMA_PORT[0x0C] && CFG.BG_Layer&0x80) {
         if (DMA_PORT[0x0C]&0x01) HDMA_transfert(0);
         if (DMA_PORT[0x0C]&0x02) HDMA_transfert(1);
         if (DMA_PORT[0x0C]&0x04) HDMA_transfert(2);
@@ -436,7 +469,7 @@ int go()
 //      memset(GFX.tiles_ry,8,4);
 /*      if (GFX.frame_d && (CFG.BG_Layer & 0x10))
         draw_sprites();*/
-      if (frame_skip_end())
+      if (drawn)
         draw_frame();
       PPU_scroll_flush();
       SNES.HDMA_line = 0;
