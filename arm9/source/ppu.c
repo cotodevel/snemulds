@@ -2525,6 +2525,11 @@ void PPU_reset()
   memset(ToUpdate4b, 0, sizeof(ToUpdate4b));
   
   GFX.spr_bank = 0;	
+
+  /* The DS palette may hold the colors of the game played before: W2122
+     writes a color only when it changes. */
+  for (i = 0; i < 256; i++)
+    PPU_setPalette(i, GFX.SNESPal[i]);
 }
 
 inline void	PPU_setBackColor(uint rgb)
@@ -3447,11 +3452,6 @@ void	PPU_setScreen(int value)
      	GFX.brightness = value & 0xF;
      }
           
-  	int i;
-    for (i = 0; i < 256; i++)
-     {
-       PPU_setPalette(i, GFX.SNESPal[i]);
-	 }
 }
 
 void PPU_update()
