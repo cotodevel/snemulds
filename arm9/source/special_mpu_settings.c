@@ -24,6 +24,7 @@ USA
 #include "posixHandleTGDS.h"
 #include "linkerTGDS.h"
 #include "utilsTGDS.h"
+#include "nwram.h"
 
 void enterMPUConfig(){
 	asm("mov	r0, #0x1f");   //sys mode
@@ -74,6 +75,14 @@ void setSnemulDSSpecial0xFFFF0000MPUSettings(){
 		mpuSetting[VECTORS_0xFFFF0000_MPU].inst_regionSetting[6].regionsettings = (uint32)( PAGE_128K | 0x02FC0000 | 1);
 		mpuSetting[VECTORS_0xFFFF0000_MPU].DCacheAvailabilityForRegions = 0b11000100;
 	}
+
+	/* The 512 KB of NWRAM instead, when the console gives them (nwram.h): the
+	   SNES WRAM is there. This function runs with the caches off, which the
+	   memory check of NWRAM_init() needs. Not at boot (the ARM7 has not opened
+	   the NWRAM yet): initSNESEmpty() calls this function again. */
+	NWRAM_init();
+	if (NWRAM_on)
+		mpuSetting[VECTORS_0xFFFF0000_MPU].inst_regionSetting[6].regionsettings = (uint32)( PAGE_512K | NWRAM_BASE | 1);
 
 	mpuSetting[VECTORS_0xFFFF0000_MPU].ITCMAccessForRegions = 0x33333333;
 	mpuSetting[VECTORS_0xFFFF0000_MPU].DTCMAccessForRegions = 0x33333333;

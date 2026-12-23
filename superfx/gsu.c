@@ -250,6 +250,19 @@ int gsu_reset(const gsu_config *cfg)
     return 0;
 }
 
+void gsu_fast_rom(const uint8_t *rom, const uint8_t *copy, uint32_t size)
+{
+    uint32_t i;
+
+    for (i = 0; i < 0x100; i++)
+    {
+        uint32_t off = (uint32_t)(gsu.blk[i] - rom);
+
+        if (off < size && size - off >= 0x8000)
+            gsu.blk[i] = copy + off;
+    }
+}
+
 void gsu_cache_flush(void)
 {
     gsu.cache_on = 0;

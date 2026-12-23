@@ -161,6 +161,21 @@ int SuperFX_fixInterleave(void)
 	return 1;
 }
 
+/* The start of the ROM, copied to the NWRAM of the DSi (nwram.h): the GSU
+   program of Star Fox and most of what the 65816 runs are there. Size of the
+   copy, 0 without NWRAM. Nothing writes to the ROM once it is loaded. */
+static uint32 fast_rom(void)
+{
+	uint32 n = SNES.ROMSize & ~0x7FFF;
+
+	if (!NWRAM_on)
+		return 0;
+	if (n > NWRAM_ROM_SIZE)
+		n = NWRAM_ROM_SIZE;
+	memcpy(NWRAM_ROM, SNESC.ROM, n);
+	return n;
+}
+
 void SuperFX_reset(void)
 {
 	gsu_config c;
@@ -177,11 +192,12 @@ void SuperFX_reset(void)
 		CFG.SuperFX = 0;
 		return;
 	}
+	gsu_fast_rom(SNESC.ROM, NWRAM_ROM, fast_rom());
 	/* VCR: 1 = MARIO chip / GSU-1, 4 = GSU-2 (the 2 MiB games). */
 	GSU_io[GSU_IO_VCR] = (SNES.ROMSize > 0x100000) ? 4 : 1;
 	gsu_irq_line = 0;
 	st_lines = st_busy_lines = st_steps = st_starts = st_irqs = 0;
-	SuperFX_debug("SuperFX: reset");
+	SuperFX_debug(NWRAM_on ? "SuperFX: reset, NWRAM on" : "SuperFX: reset, NWRAM off");
 }
 
 /* Called by InitLoROMMap() after the normal LoROM map is built and before
@@ -223,6 +239,18 @@ void SuperFX_map(void)
 			MAP[blk] = SUPERFX_RAM_ADDRESS + ((bank - 0x70) << 16);
 			SNES.BlockIsRAM[blk] = TRUE;
 			SNES.BlockIsROM[blk] = FALSE;
+		}
+	}
+	{
+		/* the 8 KiB blocks of the start of the ROM: read from its copy */
+		uint32 n = fast_rom();
+
+		for (blk = 0; blk < 0x800; blk++)
+		{
+			uint32 o = (uint32)(MAP[blk] + ((blk & 7) << 13) - SNESC.ROM);
+
+			if (SNES.BlockIsROM[blk] && o < n && n - o >= 0x2000)
+				MAP[blk] += NWRAM_ROM - SNESC.ROM;
 		}
 	}
 }
@@ -475,7 +503,7 @@ int SuperFX_saveState(FILE *f)
 	h.irq_line = (uint8)gsu_irq_line;
 	if (fwrite(&h, 1, sizeof(h), f) != sizeof(h) ||
 	    fwrite(GSU_io, 1, GSU_IO_SIZE, f) != GSU_IO_SIZE ||
-	    fwrite(SUPERFX_RAM_ADDRESS, 1, SUPERFX_RAM_SIZE, f) != SUPERFX_RAM_SIZE)
+	    NWRAM_fwrite(SUPERFX_RAM_ADDRESS, SUPERFX_RAM_SIZE, f) != SUPERFX_RAM_SIZE)
 		return -1;
 	return 0;
 }
@@ -492,7 +520,7 @@ int SuperFX_loadState(FILE *f)
 	}
 	SuperFX_reset();   /* gsu_reset(): clears the image and the core state */
 	if (fread(GSU_io, 1, GSU_IO_SIZE, f) != GSU_IO_SIZE ||
-	    fread(SUPERFX_RAM_ADDRESS, 1, SUPERFX_RAM_SIZE, f) != SUPERFX_RAM_SIZE)
+	    NWRAM_fread(SUPERFX_RAM_ADDRESS, SUPERFX_RAM_SIZE, f) != SUPERFX_RAM_SIZE)
 	{
 		SuperFX_debug("SuperFX: GSU state truncated");
 		return -1;

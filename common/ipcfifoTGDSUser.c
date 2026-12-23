@@ -76,6 +76,12 @@ void HandleFifoNotEmptyWeakRef(uint32 cmd1,uint32 cmd2){
 		case (SNEMULDS_SETUP_ARM7):{
 			// Reset
 			StopSoundSPC();
+			/* New shared WRAM of the DSi for the ARM9 (arm9/include/nwram.h): only the
+			   ARM7 can open it (SCFG_EXT7 bit 25), and TGDS closes it at boot. Not
+			   earlier: the ARM9 start-up of TGDS waits for its SCFG_EXT9 to read as
+			   written, with this bit clear. */
+			if (__dsimode == true)
+				*(vuint32 *)0x04004008 |= 0x02000000;
 			
 			int i   = 0;
 			struct sIPCSharedTGDS * TGDSIPC = getsIPCSharedTGDS();

@@ -19,7 +19,7 @@ GNU General Public License for more details.
     .equ    memoryMapBase,      0x06898000              @ 8k in VRAM Bank H
     .equ    MemoryMap,          memoryMapBase           @ for code compatibility
     .equ	MemoryWriteMap,		0x0689A000
-	.equ    snesWramBase,       0x02FC0000
+	.equ    snesWramBase,       0x02FC0000	@ changed in the code when the SNES RAM is in the NWRAM, see nwram.c
 	
 
 .include    "../opc_macros.s"

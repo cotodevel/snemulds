@@ -39,6 +39,7 @@ GNU General Public License for more details.
 #include "gfx.h"
 #include "cfg.h"
 #include "apu.h"
+#include "nwram.h"
 #include "conf.h"
 #include "main.h"
 #include "ppu.h"
@@ -197,8 +198,28 @@ int	FS_loadFileFatFS(sint8 *filename, sint8 *buf, int size){
 			(DWORD)0       /* File offset in unit of byte */
 		);
 	int readSize;
+	if (NWRAM_has(buf))
+	{
+		/* the SD card driver (ARM7) does not see this memory, see nwram.h */
+		while (size > 0)
+		{
+			int k = size < NWRAM_CHUNK ? size : NWRAM_CHUNK;
+
+			coherent_user_range_by_size((uint32)NWRAM_chunk, NWRAM_CHUNK);
+			readSize = 0;
+			result = f_read(&thisFD, NWRAM_chunk, k, (UINT*)&readSize);
+			memcpy(buf, NWRAM_chunk, readSize);
+			if (result != FR_OK || readSize != k)
+				break;
+			buf += k;
+			size -= k;
+		}
+	}
+	else
+	{
 	result = f_read(&thisFD, buf, (int)size, (UINT*)&readSize);
 	coherent_user_range_by_size((uint32)buf, (int)size); //Prevent Cache problems.
+	}
 	f_close(&thisFD);
 
 	FS_unlock();
@@ -229,9 +250,26 @@ int	FS_saveFileFatFS(sint8 *filename, sint8 *buf, int size,bool force_file_creat
 			(DWORD)0       /* File offset in unit of byte */
 		);
 	
-	coherent_user_range_by_size((uint32)buf, (int)size); //Prevent Cache problems.
 	int writtenSize;
+	if (NWRAM_has(buf))
+	{
+		result = FR_OK;
+		while (size > 0 && result == FR_OK)
+		{
+			int k = size < NWRAM_CHUNK ? size : NWRAM_CHUNK;
+
+			memcpy(NWRAM_chunk, buf, k);
+			coherent_user_range_by_size((uint32)NWRAM_chunk, NWRAM_CHUNK);
+			result = f_write(&thisFD, NWRAM_chunk, k, (UINT*)&writtenSize);
+			buf += k;
+			size -= k;
+		}
+	}
+	else
+	{
+	coherent_user_range_by_size((uint32)buf, (int)size); //Prevent Cache problems.
 	result = f_write(&thisFD, buf, (int)size, (UINT*)&writtenSize);
+	}
 	//GUI_printf("Written: %d bytes ", readSize);
 	f_close(&thisFD);
 

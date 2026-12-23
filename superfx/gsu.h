@@ -89,6 +89,13 @@ typedef struct gsu_config
 } gsu_config;
 
 /*
+ * After gsu_reset(): the first 'size' bytes of the ROM (a multiple of
+ * 32 KiB) are also at 'copy', in memory that is faster to read; the GSU
+ * reads them there.
+ */
+void gsu_fast_rom(const uint8_t *rom, const uint8_t *copy, uint32_t size);
+
+/*
  * Power-on / reset. Clears the register image and the internal state.
  * Returns 0, or -1 when the configuration cannot be used (in which case
  * the previous configuration, if any, is left untouched).

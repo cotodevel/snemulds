@@ -49,6 +49,7 @@
 #include "TGDSMemoryAllocator.h"
 #include "TGDS_threads.h"
 #include "superfx_glue.h"
+#include "nwram.h"
 #include "autotest.h"
 
 //TGDS Soundstreaming API
@@ -568,6 +569,9 @@ bool loadROM(char *name, int confirm){
 	GUI_printf(" - - ");
 	GUI_printf(" - - ");
 	GUI_printf("File:%s - Size:%d", CFG.ROMFile, size);
+	if(__dsimode == true){
+		GUI_printf(NWRAM_on ? "NWRAM: 512K" : "NWRAM: refused");	//see nwram.h
+	}
 	if (
 		(
 			(size-ROMheader > ROM_MAX_SIZE)

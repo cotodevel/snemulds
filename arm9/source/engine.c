@@ -37,6 +37,8 @@ GNU General Public License for more details.
 #include "apu.h"
 #include "cfg.h"
 #include "superfx_glue.h"
+#include "nwram.h"
+#include "special_mpu_settings.h"
 #include "core.h"
 #include "engine.h"
 #include "apu.h"
@@ -211,10 +213,22 @@ int initSNESEmpty(bool * firstTime, u32 inApuCacheSamples, bool inApuCacheSample
 	CFG.FastDMA = 1;
 	CFG.Transparency = 1;
 	if(firstTimeInit == true){
+		/* The ARM7 has just opened the NWRAM of the DSi (SNEMULDS_SETUP_ARM7): the
+		   memory protection again, with the NWRAM in the data cache if it answers. */
+		if (__dsimode == true)
+		{
+			uint32 ime = REG_IME;
+
+			REG_IME = 0;
+			enterMPUConfig();
+			setSnemulDSSpecial0xFFFF0000MPUSettings();
+			leaveMPUConfig();
+			REG_IME = ime;
+		}
 		memset(&SNES, 0, sizeof(SNES));
 		memset(&SNESC, 0, sizeof(SNESC));
 		/* allocate memory */
-		SNESC.RAM = (uchar *)SNES_RAM_ADDRESS;
+		SNESC.RAM = NWRAM_on ? NWRAM_SNES_RAM : (uchar *)SNES_RAM_ADDRESS;
 		SNESC.VRAM = (uchar *)TGDSARM9Malloc(0x010000);
 		SNESC.BSRAM = (uchar *)SNES_SRAM_ADDRESS;
 		SNESC.C4RAM = (uchar *)CX4_RAM_ADDRESS;
