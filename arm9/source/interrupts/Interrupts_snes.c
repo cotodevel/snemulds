@@ -61,7 +61,14 @@ void HblankUser(){
 	/* No more writes to SNEMULDS_IPC->APU_ADDR_CMD here (0xFFFFFFFF, then 0): the ARM7
 	   never reads it, and each write to this uncached word took about 190 cycles, 2.6 %
 	   of the ARM9 time (mdstest profile). */
-	uint32 v = REG_VCOUNT;	/* read once: each read of the register is slow */
+	uint32 v;
+
+	if (PPU_line_dma)	/* the lines are set by DMA, see ppu.c */
+	{
+		PPU_line_hblank();
+		return;
+	}
+	v = REG_VCOUNT;	/* read once: each read of the register is slow */
 
 	if (v >= 192)
 	{
@@ -86,6 +93,7 @@ void VblankUser(){
 	
 	GFX.DSFrame++;
 	GFX.v_blank=1;
+	PPU_line_vblank();
 	struct sIPCSharedTGDSSpecific* TGDSIPCUSER = SNEMULDS_IPC;
 	if (CFG.Sound_output){
 		TGDSIPCUSER->APU_ADDR_CNT = APU_MAX;
