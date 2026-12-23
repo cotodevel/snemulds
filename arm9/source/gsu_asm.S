@@ -21,7 +21,7 @@
 @   r8  steps left                      r9  handler table
 @   r10 zs                              r11 sreg * 4    r12 dreg * 4
 @   lr  mode (ALT1 bit 0, ALT2 bit 1, B bit 4), cy bit 8, ov bit 9
-@   r0-r3 scratch. A handler is entered with r1 = opcode, r3 = opcode & 15,
+@   r0-r3 scratch. A handler is entered with r3 = opcode & 15,
 @   r[15] stored and the next opcode prefetched.
 
 #include "gsu_asm.h"
@@ -62,7 +62,6 @@
     subs    r8, r8, #1
     beq     done
     ldr     r2, [r9, r7, lsl #2]
-    mov     r1, r7
     and     r3, r7, #15
     str     r6, [r4, #(GSU_ST_R + 15 * 4)]
     ldrb    r7, [r5, r6]
@@ -147,7 +146,6 @@ cont:
     beq     done
 next:
     ldr     r2, [r9, r7, lsl #2]
-    mov     r1, r7
     and     r3, r7, #15
     str     r6, [r4, #(GSU_ST_R + 15 * 4)]
     FETCH
@@ -161,6 +159,16 @@ next_cross:
 
 @ The opcode in r1, through the C code.
 op_slow:
+    ldr     r0, [r4, #(GSU_ST_R + 15 * 4)]     @ the opcode is the byte before r[15]
+    sub     r0, r0, #1
+    mov     r0, r0, lsl #16
+    mov     r0, r0, lsr #16
+    ldr     r1, [r4, #GSU_ST_PRG]
+    tst     r0, #0x8000
+    ldreq   r1, [r1]
+    ldrne   r1, [r1, #4]
+    subne   r1, r1, #0x8000
+    ldrb    r1, [r1, r0]
     SAVE_STATE
     mov     r0, r4
     bl      gsu_asm_exec
@@ -381,7 +389,7 @@ op_from:
     SET_DREG r0
 
 op_alt:
-    sub     r0, r1, #0x3C
+    sub     r0, r3, #12             @ 3D, 3E, 3F: 1, 2, 3
     orr     lr, lr, r0
     bic     lr, lr, #MODE_B
     DISPATCH
