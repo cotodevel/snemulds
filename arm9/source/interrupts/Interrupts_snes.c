@@ -61,17 +61,16 @@ void HblankUser(){
 	/* No more writes to SNEMULDS_IPC->APU_ADDR_CMD here (0xFFFFFFFF, then 0): the ARM7
 	   never reads it, and each write to this uncached word took about 190 cycles, 2.6 %
 	   of the ARM9 time (mdstest profile). */
-	if (REG_VCOUNT >= 192)
-	{
-		if (REG_VCOUNT == 192) // We are last scanline, update first line GFX
+	uint32 v = REG_VCOUNT;	/* read once: each read of the register is slow */
 
-		{
+	if (v >= 192)
+	{
+		if (v == 192) // We are last scanline, update first line GFX
 			PPU_updateGFX(0);
-		}
 		goto end;
 	}
 
-	PPU_updateGFX(REG_VCOUNT);
+	PPU_updateGFX(v);
 
 	//	h_blank=1;
 	end:
