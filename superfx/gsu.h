@@ -89,6 +89,13 @@ typedef struct gsu_config
 } gsu_config;
 
 /*
+ * After gsu_reset(): the first 'size' bytes of the ROM (a multiple of
+ * 32 KiB) are also at 'copy', in memory that is faster to read; the GSU
+ * reads them there.
+ */
+void gsu_fast_rom(const uint8_t *rom, const uint8_t *copy, uint32_t size);
+
+/*
  * Power-on / reset. Clears the register image and the internal state.
  * Returns 0, or -1 when the configuration cannot be used (in which case
  * the previous configuration, if any, is left untouched).
@@ -130,6 +137,12 @@ typedef struct gsu_debug
     uint8_t  cache_on;      /* a CACHE or LJMP happened since the last flush */
     uint16_t last_ram_addr; /* address used by SBK                         */
 } gsu_debug;
+
+/* Writes the register image and the hidden state of a running program, kept
+   in the core between slices: to call before reading or writing them. */
+void gsu_sync(void);
+/* The same for SFR only. */
+void gsu_sync_sfr(void);
 
 void gsu_get_debug(gsu_debug *out);
 

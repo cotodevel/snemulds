@@ -969,6 +969,47 @@ void IO_setword(int addr, uint32 address, uint16 word){
 	}
 }
 
+/* DMA from the A bus to the WRAM port $2180, one register (mode 0): the bytes go
+   straight to the WRAM, as W2180 would write them, by blocks when the source is plain
+   memory (one 8 KB block of the map at a time), else one by one through mem_getbyte.
+   step: 1, -1 or 0 (fixed source). Updates $2181-$2183. Returns the new source offset. */
+uint16 mem_dma_to_wram(uint16 offset, uchar bank, uint32 len, int step)
+{
+	uint32	v = PPU_PORT[0x81] | (PPU_PORT[0x82] << 8) | (PPU_PORT[0x83] << 16);
+
+	while (len)
+	{
+		uint32	w = v & 0x1FFFF, n;
+		int		address = (bank << 16) + offset;
+		uchar	*p = MAP[(address >> 13) & 0x7FF];
+
+		if (step == 1 && REGULAR_MAP(p))
+		{
+			n = 0x2000 - (offset & 0x1FFF);         /* to the end of the source block */
+			if (n > len) n = len;
+			if (n > 0x20000 - w) n = 0x20000 - w;   /* to the end of the WRAM */
+			uchar	*dst = SNESC.RAM + w, *src = p + address;
+
+			if (src + n <= dst || dst + n <= src)
+				memcpy(dst, src, n);        /* by words; memmove of newlib-nano copies bytes */
+			else
+				memmove(dst, src, n);
+		}
+		else
+		{
+			n = 1;
+			SNESC.RAM[w] = mem_getbyte(offset, bank);
+		}
+		offset += step * (int)n;
+		v += n;
+		len -= n;
+	}
+	PPU_PORT[0x81] = v & 0xFF;
+	PPU_PORT[0x82] = (v >> 8) & 0xFF;
+	PPU_PORT[0x83] = (uint16)(v >> 16);
+	return offset;
+}
+
 uchar mem_getbyte(uint16 offset,uchar bank)
 {
 	int address = (bank<<16)+offset;

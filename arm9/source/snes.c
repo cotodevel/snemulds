@@ -177,7 +177,8 @@ void	reset_SNES()
     SNES.NTSC = CFG.Timing-1;
     
   SNES.PPU_NeedMultiply = 0;
-  SNES.DelayedNMI = 0;    
+  SNES.DelayedNMI = 0;
+  DMA_stall_lines = 0;    
 
   CFG.BG_Layer = 0xd7; //FIXME: BG3 is not used (MODE 0 broken)
 

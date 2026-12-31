@@ -1,6 +1,6 @@
 ![SnemulDSDS](img/snemulDS-TWL.png)
 
-# SnemulDS 0.6d [NTR/TWL SDK: TGDS1.65]
+# SnemulDS 0.7 [NTR/TWL SDK: TGDS1.65]
 
 [Stable Release]:
 Default game session (No coprocessor) / CX4:
@@ -32,6 +32,7 @@ Screen Sync (Vblank Enabled / Vblank Disabled):
 	
 TWL Mode:
 	-SnemulDS TWL mode has extended memory (16MB), so games like Donkey Kong Country 3 are 100% beatable, but beware, save often as the game tends to crash sometimes.
+	-SuperFX games (Star Fox, Yoshi's Island...) need TWL mode: they do not run with SNEmulDS.nds.
 
 Megaman X series are 100% beatable on DS/DSLite/DSi/3DS (TGDS1.65 branch):
 	[DS Phat, DS Lite & DSi / 3DS]:
@@ -50,10 +51,26 @@ snemul.cfg:
 	Optionally, you can rebuild it from the "Options" tab, (overwriting the older one) through the button "Config: Reset now" anytime.
 	This, because an invalid snemul.cfg may cause known games to not boot anymore, so you can rebuild it anytime without requiring a PC.
 	ShowSpeed = 1 in the [Global] section shows the emulation speed (in %) at the bottom left of the main menu.
+	SuperFXFrameSkip = 0 to 4 in the [Global] section: SNES frames not drawn after a drawn one, in the SuperFX games only (Star Fox, Yoshi's Island...).
+	0 draws every frame, slower. 4, or no line: frames are skipped only while the game is late.
 
 #################################################################################################
 Changelog:
 
+SnemulDS 0.7:
+	- Added SuperFX (GSU) co processor support, in TWL mode only (SNEmulDS.srl): Star Fox and Yoshi's Island are playable.
+	  Star Fox runs at 80 to 100% of its speed in flight on a DSi booted with Unlaunch. Yoshi's Island is not at full speed yet.
+	- DSi: the SNES RAM, the SuperFX RAM and the start of the ROM go in the new shared WRAM, which is faster, when the loader gives access to it (Unlaunch does).
+	- DSi: the language and the touchscreen calibration are read from the settings of the console. The menus are no longer in Japanese and the touchscreen works.
+	  English and a default calibration are used when the settings are not found.
+	- Faster display: the registers of each line are set by H-blank DMA, and only the changed tiles are converted again.
+	- Faster CPU: the wait loops of the games skip the rest of the line.
+	- Sound: fixed boot hangs and lost bytes between the 65816 and the SPC. Save states now hold the SPC.
+	- Fixed the Ultima VI crash, the Super Bomberman 5 black screen, a white screen at boot and the Super Castlevania IV fence drawn behind the sprites.
+	- snemul.cfg: new ShowSpeed and SuperFXFrameSkip lines (see above). The ROM list works again.
+	- Since 0.6d, by cotodevel: Donkey Kong Country 3 playable, mosaic effects, sound at the right speed with fewer clicks, sleep mode fixed,
+	  no more SD corruption when the lid closes, several HiROM games no longer crash, TGDS software of 2026-12-29.
+	
 SnemulDS 0.6d:
 	- Added CX4 co processor support! Megaman X2 / Megaman X3 it's entirely playable now. (tweak sprite priority settings if necessary)
 	- fixed even more CPU bugs. This narrows down games not booting due to cross-boundary pages or to APU synchronization issues!

@@ -1953,8 +1953,8 @@ SBCD_m1:
 .macro  SetMXDIDecoder
                                             @ r1 = 00mxdi00
     mov     r2, r1, lsr #4                  @ r1 = 000000mx
-    ldr     r0, =m0x0Decoder
-    add     EmuDecoder, r0, r2, lsl #11
+    ldr     r0, =DecoderTables
+    ldr     EmuDecoder, [r0, r2, lsl #2]
 .endm
 
 @-------------------------------------------------------------------------

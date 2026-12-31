@@ -43,6 +43,7 @@ struct s_cfg
   int	Debug, Debug2;
 
   int	ShowSpeed;	/* snemul.cfg ShowSpeed = 1: speed at the bottom of the menu screen */
+  int	SuperFXFrameSkip;	/* snemul.cfg: SNES frames not drawn after a drawn one, SuperFX games */
 
   int	EnableSRAM;
 

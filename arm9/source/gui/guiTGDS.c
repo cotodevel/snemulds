@@ -40,11 +40,12 @@ GNU General Public License for more details.
 #include "utilsTGDS.h"
 #include "spifwTGDS.h"
 #include "powerTGDS.h"
+#include "dsiset.h"
 
 void switchToTGDSConsoleColors(){
 	bool isTGDSCustomConsole = false;	//reloading cause issues. Thus this ensures Console to be inited even when reloading
 	GUI_init(isTGDSCustomConsole);
-	sint32 fwlanguage = (sint32)getLanguage();
+	sint32 fwlanguage = (sint32)DSiSet_language();
 	GUI_setLanguage(fwlanguage);
 	GUI_clear();
 }
@@ -52,7 +53,7 @@ void switchToTGDSConsoleColors(){
 void switchToSnemulDSConsoleColors(){
 	bool isTGDSCustomConsole = true;	//reloading cause issues. Thus this ensures Console to be inited even when reloading
 	GUI_init(isTGDSCustomConsole);
-	sint32 fwlanguage = (sint32)getLanguage();
+	sint32 fwlanguage = (sint32)DSiSet_language();
 	GUI_setLanguage(fwlanguage);
 	GUI_clear();
 }
@@ -468,6 +469,7 @@ int GUI_update()
 		if(getTouchScreenEnabled() == true){
 			struct touchPosition touch;
 			XYReadScrPosUser(&touch);
+			DSiSet_touch(&touch);
 			
 			px = touch.px;
 			py = touch.py;
