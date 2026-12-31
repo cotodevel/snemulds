@@ -43,7 +43,7 @@ USA
 
 sint8*  SNEMULDS_TITLE[] = {
 	"-= SNEmulDS",
-	"by archeide =- "
+	"=-"
 };
 
 sint8*  SNEMULDS_SUBTITLE[] = {
