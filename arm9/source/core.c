@@ -33,11 +33,12 @@ GNU General Public License for more details.
 #include "core.h"
 #include "main.h"
 #include "autotest.h"
+#include "dsiset.h"
 
 int	SPC700_emu;
 
 //__attribute__((section(".dtcm")))
-struct s_cpu	CPU;
+IN_DTCM struct s_cpu	CPU;
 __attribute__((section(".arm9sharedwram")))
 struct s_gfx	GFX;
 struct s_cfg	CFG;
@@ -137,6 +138,7 @@ int get_joypad()
 			struct sIPCSharedTGDS * TGDSIPC = getsIPCSharedTGDS();
 			struct touchPosition touch;
 			XYReadScrPosUser(&touch);
+			DSiSet_touch(&touch);
 	
 			int tx=0, ty=0;
 			tx = touch.px;
@@ -228,7 +230,42 @@ int	PPU_fastDMA_2118_1(int offs, int bank, int len)
 			   invalidates the converted tiles and maps: games often send
 			   the same map again every frame. */
 			uint8 *dst = SNESC.VRAM+((PPU_PORT[0x16]<<1)&0xFFFF);
-			for (i = 0; i < len; i += 16)
+			i = 0;
+			if ((((uint32)dst | (uint32)ptr) & 3) == 0)
+			{
+				/* aligned: 16 bytes as 4 words (the libc memcmp reads
+				   bytes, 3 % of the time in the Star Fox intro) */
+				for (; i + 16 <= len; i += 16)
+				{
+					uint32 *d = (uint32 *)(dst+i), *s = (uint32 *)(ptr+i);
+					if ((d[0] ^ s[0]) | (d[1] ^ s[1]) | (d[2] ^ s[2]) | (d[3] ^ s[3]))
+					{
+						check_tile();
+						d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
+					}
+					PPU_PORT[0x16] += 8;
+				}
+			}
+			else if ((((uint32)dst | (uint32)ptr) & 1) == 0)
+			{
+				/* source only 2-byte aligned: halfwords */
+				for (; i + 16 <= len; i += 16)
+				{
+					uint16 *d = (uint16 *)(dst+i), *s = (uint16 *)(ptr+i);
+					int k;
+					for (k = 0; k < 8; k++)
+						if (d[k] != s[k])
+							break;
+					if (k < 8)
+					{
+						check_tile();
+						for (; k < 8; k++)
+							d[k] = s[k];
+					}
+					PPU_PORT[0x16] += 8;
+				}
+			}
+			for (; i < len; i += 16)
 			{
 				int n = (len - i < 16) ? len - i : 16;
 				if (memcmp(dst+i, ptr+i, n) != 0)
@@ -288,6 +325,11 @@ int	PPU_fastDMA_2118_1(int offs, int bank, int len)
 	return offs+len;
 }
 
+/* Whole lines of a general DMA that the 65816 still has to wait, see go(). */
+IN_DTCM uint32	DMA_stall_lines;
+IN_DTCM uint32	DMA_vram_bytes;		/* sent to VRAM by DMA in this frame, see go() */
+IN_DTCM uint32	PPU_flips;			/* changes of a BG tile base ($210B, $210C), see go() */
+
 void DMA_transfert(uchar port)
 {
   uint		tmp;
@@ -308,30 +350,25 @@ void DMA_transfert(uchar port)
 /*   FS_flog("DMA[%d] %06X->%04X SIZE:%05X VRAM : %04X\n", port,
       DMA_address+(DMA_bank<<16), PPU_port, DMA_len, PPU_PORT[0x16]);*/
 
+  /* The 65816 waits for the end of the DMA: the part of a line now, the whole lines
+     in go(), which still runs them (HDMA, drawing, GSU, interrupts), as the SNES does.
+     Jumping over these lines (V_Count += lines, before) left them without HDMA and
+     without drawing: on the Yoshi's Island title, four DMAs of 3.5 KB to $2180 at
+     lines 10-122 delayed the mode 7 switch from line 118 to 194 */
   ADD_CYCLES (DMA_len % NB_CYCLES);
-  if (DMA_len >= NB_CYCLES)
-  {
-  	  if (SNES.V_Count < GFX.ScreenHeight && 
-  	  	  SNES.V_Count+(DMA_len / NB_CYCLES) >= GFX.ScreenHeight)
-  	  	SNES.DelayedNMI = 1;
-	  {
-	  	  /* A DMA that runs past the end of the frame must not jump over its
-	  	     last line: go() restarts the HDMA tables and draws the screen
-	  	     there, after the NMI. Star Fox sends 10 KB from line 207. */
-	  	  uint	last = (SNES.NTSC ? 261 : 311);
-	  	  uint	line = SNES.V_Count + (DMA_len / NB_CYCLES);
-
-	  	  last -= SNES.DelayedNMI ? 2 : 1;
-	  	  if (SNES.V_Count <= last && line > last)
-	  	  	line = last;
-	  	  SNES.V_Count = line;
-	  }
-	   
-  }  
+  DMA_stall_lines += DMA_len / NB_CYCLES;
+  if ((PPU_port & ~1) == 0x2118)
+	  DMA_vram_bytes += DMA_len;
 
   if (CFG.FastDMA && PPU_port == 0x2118 && DMA_info == 1)
   {
 	  DMA_address = PPU_fastDMA_2118_1(DMA_address, DMA_bank, DMA_len);
+  }
+  else if (PPU_port == 0x2180 && (DMA_info & 0x87) == 0)
+  {
+	  /* to the WRAM port: Yoshi's Island sends about 4 KB per frame there */
+	  DMA_address = mem_dma_to_wram(DMA_address, DMA_bank, DMA_len,
+	                                (DMA_info & 0x08) ? 0 : (DMA_info & 0x10) ? -1 : 1);
   }
   else
   {
@@ -559,6 +596,7 @@ void	W420B(uint32 addr, uint32 value)
                  if (value & 0x80) DMA_transfert(7);
                  DMA_PORT[0x0B] = value;
 }
+extern void HDMA_frame_check(void);	/* engine.c */
 __attribute__((section(".itcm")))
 void	W420C(uint32 addr, uint32 value)
 {
@@ -571,6 +609,7 @@ void	W420C(uint32 addr, uint32 value)
                  if (value & 0x40) HDMA_transfert(6);
                  if (value & 0x80) HDMA_transfert(7);
                  DMA_PORT[0x0C] = value;
+                 HDMA_frame_check();
 }                 
                  
 __attribute__((section(".itcm")))
@@ -770,7 +809,7 @@ uint32	R213F(uint32 addr)
 {
       return (SNES.NTSC ? 0x01 : 0x11);
 }
-int	APU_port_lines;
+IN_DTCM int	APU_port_lines;
 #define	APU_PORT_USED()	(APU_port_lines = APU_PORT_LINES)
 
 /* Before each write of a port: the SPC may have acknowledged a byte without
@@ -964,6 +1003,8 @@ void	W2106(uint32 addr, u32 val)
 __attribute__((section(".itcm")))         
 void	W2107(uint32 addr, uint32 value)
 {		
+	if (value == PPU_PORT[0x07])	/* the map of a BG drawn with 16x16 tiles is not the SNES one */
+		return;
 	GFX.map_slot[0] = (value&0x7C)>>2;
 	if (!(PPU_PORT[0x05]&(0x10 << 0)))	
 	{
@@ -976,6 +1017,8 @@ void	W2107(uint32 addr, uint32 value)
 __attribute__((section(".itcm")))
 void	W2108(uint32 addr, uint32 value)
 {		
+	if (value == PPU_PORT[0x08])	/* the map of a BG drawn with 16x16 tiles is not the SNES one */
+		return;
 	GFX.map_slot[1] = (value&0x7C)>>2;
 	if (!(PPU_PORT[0x05]&(0x10 << 1)))	
 	{
@@ -988,6 +1031,8 @@ void	W2108(uint32 addr, uint32 value)
 __attribute__((section(".itcm")))
 void	W2109(uint32 addr, uint32 value)
 {		
+	if (value == PPU_PORT[0x09])	/* the map of a BG drawn with 16x16 tiles is not the SNES one */
+		return;
 	GFX.map_slot[2] = (value&0x7C)>>2;
 	if (!(PPU_PORT[0x05]&(0x10 << 2)))
 	{	
@@ -1004,6 +1049,8 @@ void	W2109(uint32 addr, uint32 value)
 __attribute__((section(".itcm")))
 void	W210A(uint32 addr, uint32 value)
 {		
+	if (value == PPU_PORT[0x0A])	/* the map of a BG drawn with 16x16 tiles is not the SNES one */
+		return;
 	GFX.map_slot[3] = (value&0x7C)>>2;
 	if (!(PPU_PORT[0x05]&(0x10 << 3)))	
 	{	
@@ -1019,6 +1066,7 @@ void	W210B(uint32 addr, uint32 value)
     {
   	  GFX.tile_address[0] = ((value&0x07) << 0xd);
   	  GFX.tile_address[1] = ((value&0x70) << 0x9);
+  	  PPU_flips++;
   	  
   	  PPU_add_tile_address(0);
   	  PPU_add_tile_address(1);
@@ -1032,6 +1080,7 @@ void	W210C(uint32 addr, uint32 value)
     {
   	  GFX.tile_address[2] = ((value&0x07) << 0xd);
   	  GFX.tile_address[3] = ((value&0x70) << 0x9);
+  	  PPU_flips++;
   	  
   	  PPU_add_tile_address(2);
   	  PPU_add_tile_address(3);
@@ -1047,7 +1096,7 @@ void	W210C(uint32 addr, uint32 value)
    drawn between the two writes (Chrono Trigger, name screen: black lines). The
    register keeps its old value until the second write. A write that was alone
    counts when another scroll register is written, or at the end of the frame. */
-static int		ScrollPort;			/* waits for its second write, 0: none */
+IN_DTCM static int		ScrollPort;			/* waits for its second write, 0: none */
 static uint32	ScrollAlone;		/* its value if there is no second write */
 
 __attribute__((section(".itcm")))
@@ -1262,90 +1311,50 @@ void	W2122(uint32 addr, uint32 value)
 //SNES Window 1 == GBA Window 0
 //SNES Window 2 == GBA Window 1
 //WIN0H/WIN1H cannot be read back (write-only): their two halves are kept here.
-static uint8 win_x1[2], win_x2[2];
+IN_DTCM static uint8 win_x1[2], win_x2[2];
+
+/* $2126-$2129: window positions. Star Fox writes them on every line through
+   HDMA: plain code, the old optimize("O0") versions cost 2 % of the ARM9 time
+   in its intro. A value already there is not written again. */
+static inline void win_h(int w, vu16 *reg)
+{
+  *reg = (win_x1[w] << 8) | win_x2[w];
+}
 
 //2126h - WH0 - Window 1 Left Position (X1) (W)
-#if (defined(__GNUC__) && !defined(__clang__))
-__attribute__((optimize("O0")))
-#endif
-
-#if (!defined(__GNUC__) && defined(__clang__))
-__attribute__ ((optnone))
-#endif       
 void	W2126(uint32 addr, u32 val)
-{	
-  vu16 WH0 = (val & 0xFF);
-  //GBA
-  //4000040h - WIN0H - Window 0 Horizontal Dimensions (W)
-  //Bit   Expl.
-  //0-7   X2, Rightmost coordinate of window, plus 1
-  //8-15  X1, Leftmost coordinate of window
-  vu16 * WIN0H_ = (vu16 *)0x4000040;
-  win_x1[0] = WH0; //WIN0H is write-only: X2 is kept in win_x2
-  *WIN0H_ = (win_x2[0] | (WH0 << 8));
+{
+  if (win_x1[0] == (uint8)val)
+    return;
+  win_x1[0] = val;
+  win_h(0, (vu16 *)0x4000040);	// WIN0H: X1 bits 8-15, X2 bits 0-7
 }
 
 //2127h - WH1 - Window 1 Right Position (X2) (W)
-#if (defined(__GNUC__) && !defined(__clang__))
-__attribute__((optimize("O0")))
-#endif
-
-#if (!defined(__GNUC__) && defined(__clang__))
-__attribute__ ((optnone))
-#endif       
 void	W2127(uint32 addr, u32 val)
-{	
-  vu16 WH1 = (val & 0xFF);
-  //GBA
-  //4000040h - WIN0H - Window 0 Horizontal Dimensions (W)
-  //Bit   Expl.
-  //0-7   X2, Rightmost coordinate of window, plus 1
-  //8-15  X1, Leftmost coordinate of window
-  vu16 * WIN0H_ = (vu16 *)0x4000040;
-  win_x2[0] = WH1; //WIN0H is write-only: X1 is kept in win_x1
-  *WIN0H_ = ((win_x1[0] << 8) | WH1);
+{
+  if (win_x2[0] == (uint8)val)
+    return;
+  win_x2[0] = val;
+  win_h(0, (vu16 *)0x4000040);
 }
 
 //2128h - WH2 - Window 2 Left Position (X1) (W)
-#if (defined(__GNUC__) && !defined(__clang__))
-__attribute__((optimize("O0")))
-#endif
-
-#if (!defined(__GNUC__) && defined(__clang__))
-__attribute__ ((optnone))
-#endif       
 void	W2128(uint32 addr, u32 val)
-{	
-  vu16 WH2 = (val & 0xFF);
-  //GBA
-  //4000042h - WIN1H - Window 1 Horizontal Dimensions (W)
-  //Bit   Expl.
-  //0-7   X2, Rightmost coordinate of window, plus 1
-  //8-15  X1, Leftmost coordinate of window
-  vu16 * WIN1H_ = (vu16 *)0x4000042;
-  win_x1[1] = WH2; //WIN1H is write-only: X2 is kept in win_x2
-  *WIN1H_ = (win_x2[1] | (WH2 << 8));
+{
+  if (win_x1[1] == (uint8)val)
+    return;
+  win_x1[1] = val;
+  win_h(1, (vu16 *)0x4000042);	// WIN1H
 }
 
 //2129h - WH3 - Window 2 Right Position (X2) (W)
-#if (defined(__GNUC__) && !defined(__clang__))
-__attribute__((optimize("O0")))
-#endif
-
-#if (!defined(__GNUC__) && defined(__clang__))
-__attribute__ ((optnone))
-#endif       
 void	W2129(uint32 addr, u32 val)
-{	
-  vu16 WH3 = (val & 0xFF);
-  //GBA
-  //4000042h - WIN1H - Window 1 Horizontal Dimensions (W)
-  //Bit   Expl.
-  //0-7   X2, Rightmost coordinate of window, plus 1
-  //8-15  X1, Leftmost coordinate of window
-  vu16 * WIN1H_ = (vu16 *)0x4000042;
-  win_x2[1] = WH3; //WIN1H is write-only: X1 is kept in win_x1
-  *WIN1H_ = ((win_x1[1] << 8) | WH3);
+{
+  if (win_x2[1] == (uint8)val)
+    return;
+  win_x2[1] = val;
+  win_h(1, (vu16 *)0x4000042);
 }
 
 //2123h - W12SEL - Window BG1/BG2 Mask Settings (W)
@@ -1861,6 +1870,7 @@ uint8	DMA_port_read(uint32 address)
 2105 : bg mode
  */ 
 
+__attribute__((section(".itcm")))
 void HDMA_write_port(uchar port, uint8 *data)
 {
   uint32 	PPUport = SNES.HDMA_port[port];  

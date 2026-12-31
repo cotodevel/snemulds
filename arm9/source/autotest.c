@@ -78,7 +78,9 @@ GNU General Public License for more details.
 
 #define AUTOTEST_MAX_EVENTS 128
 
-enum { EV_KEYS, EV_SHOT, EV_SAVE, EV_END, EV_FREEZE };
+extern int saveSRAM();
+
+enum { EV_KEYS, EV_SHOT, EV_SAVE, EV_END, EV_FREEZE, EV_SRM };
 
 typedef struct
 {
@@ -293,6 +295,11 @@ int autotest_init(void)
 			if (add_event(n, EV_FREEZE))
 				nb_events++;
 		}
+		else if (sscanf(line, "%lu %63s", &n, b) == 2 && !strcmp(b, "srm"))
+		{
+			if (add_event(n, EV_SRM))	/* writes the cartridge save (.SRM) */
+				nb_events++;
+		}
 		else if (sscanf(line, "%lu %63s", &n, b) == 2 && !strcmp(b, "end"))
 		{
 			if (add_event(n, EV_END))
@@ -474,6 +481,10 @@ void autotest_frame(void)
 			break;
 		case EV_FREEZE:
 			freeze_now = 1;   /* at the next record */
+			break;
+		case EV_SRM:
+			saveSRAM();
+			autotest_print("AUTOTEST srm written");
 			break;
 		default:
 			held_keys = e->keys;

@@ -106,6 +106,7 @@ extern void IO_setbyte(int addr, uint32 address, uint8 byte);
 extern uint16 IO_getword(int addr, uint32 address);
 extern void IO_setword(int addr, uint32 address, uint16 word);
 extern uchar mem_getbyte(uint16 offset,uchar bank);
+extern uint16 mem_dma_to_wram(uint16 offset, uchar bank, uint32 len, int step);
 extern void mem_setbyte(uint16 offset, uchar bank, uchar byte);
 extern ushort mem_getword(uint16 offset,uchar bank);
 extern void mem_setword(uint16 offset, uchar bank, ushort word);

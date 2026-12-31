@@ -37,6 +37,8 @@ GNU General Public License for more details.
 #include "apu.h"
 #include "cfg.h"
 #include "superfx_glue.h"
+#include "nwram.h"
+#include "special_mpu_settings.h"
 #include "core.h"
 #include "engine.h"
 #include "apu.h"
@@ -211,10 +213,22 @@ int initSNESEmpty(bool * firstTime, u32 inApuCacheSamples, bool inApuCacheSample
 	CFG.FastDMA = 1;
 	CFG.Transparency = 1;
 	if(firstTimeInit == true){
+		/* The ARM7 has just opened the NWRAM of the DSi (SNEMULDS_SETUP_ARM7): the
+		   memory protection again, with the NWRAM in the data cache if it answers. */
+		if (__dsimode == true)
+		{
+			uint32 ime = REG_IME;
+
+			REG_IME = 0;
+			enterMPUConfig();
+			setSnemulDSSpecial0xFFFF0000MPUSettings();
+			leaveMPUConfig();
+			REG_IME = ime;
+		}
 		memset(&SNES, 0, sizeof(SNES));
 		memset(&SNESC, 0, sizeof(SNESC));
 		/* allocate memory */
-		SNESC.RAM = (uchar *)SNES_RAM_ADDRESS;
+		SNESC.RAM = NWRAM_on ? NWRAM_SNES_RAM : (uchar *)SNES_RAM_ADDRESS;
 		SNESC.VRAM = (uchar *)TGDSARM9Malloc(0x010000);
 		SNESC.BSRAM = (uchar *)SNES_SRAM_ADDRESS;
 		SNESC.C4RAM = (uchar *)CX4_RAM_ADDRESS;
@@ -234,6 +248,118 @@ static __attribute__((noinline)) void draw_frame(void)
 		SNEMULDS_IPC->APU_HOLD = 1;
 	draw_screen();
 	SNEMULDS_IPC->APU_HOLD = 0;
+}
+
+/* SuperFXFrameSkip = N (snemul.cfg): after a drawn SNES frame, the next N are
+   not drawn at all, neither their lines nor the screen. A Star Fox 3D picture
+   takes 3 SNES frames: it goes to VRAM in two DMAs of 10.5 KB on two frames,
+   the third one has none. The drawing is put off while a frame has sent a lot
+   to VRAM, so that a picture is never shown half sent: with N = 2 the drawn
+   frame settles on the one without a DMA, and every picture is shown.
+   That holds while a picture takes 3 frames. A game that shows each new
+   picture by changing a BG tile base (Star Fox: $210B, from one place of
+   VRAM to the other) is drawn on its terms instead: the frame after the
+   change only, the first to show the new picture whole. Each picture is
+   shown once, however many frames it took: with a fixed step, pictures of
+   4 frames were shown 1 or 2 steps long, a jerky motion when the game
+   slowed down. Back to the fixed step when no change came for 8 frames. */
+IN_DTCM static int	FrameLines = 1;		/* the lines of this frame are drawn */
+
+/* HDMA on a frame that is not drawn: left out when every channel writes a
+   register that only sets the picture of the line (brightness, scrolls, window
+   edges; Star Fox: $2100, $210F, $2126, $2127, a new value at every line).
+   Other registers have effects that last (BG mode, tile and map bases:
+   Yoshi's Island title), their HDMA always runs. */
+IN_DTCM static int	HdmaRuns = 1;
+
+static int hdma_display_only(void)
+{
+	static const uint8 span[8] = { 0, 1, 0, 1, 3, 1, 0, 1 };
+	int	i, r, sel = DMA_PORT[0x0C];
+
+	for (i = 0; i < 8; i++)
+		if (sel & (1 << i))
+		{
+			int first = DMA_PORT[0x101+i*0x10];
+			int last = first + span[DMA_PORT[0x100+i*0x10]&7];
+
+			for (r = first; r <= last; r++)
+				if (!(r == 0x00 || (r >= 0x0D && r <= 0x14) || (r >= 0x26 && r <= 0x29)))
+					return 0;
+		}
+	return 1;
+}
+
+/* At the end of a frame, and when $420C changes the channels. */
+void HDMA_frame_check(void)
+{
+	HdmaRuns = FrameLines || !hdma_display_only();
+}
+static int	FrameSkipLeft;	/* frames still not drawn */
+static int	FrameDelays;	/* drawing put off since the last one */
+IN_DTCM static uint32	FlipsSeen;		/* PPU_flips at the end of the last frame */
+IN_DTCM static int	FlipAge = 255;	/* frames since the last change of a tile base */
+
+/* SuperFXFrameSkip = 4: frames are skipped as with 2, but only while the game
+   is late. The delay is counted in 1/5 of a DS frame (1/60 s): a SNES frame is
+   worth 5, or 6 for a PAL game (1/50 s). Skipping starts 2 DS frames late and
+   ends once the delay is made up; older delay is forgotten. A game that changes
+   a tile base for each picture is drawn after each change even when not late:
+   the frames between two changes may show a picture half sent. */
+static __attribute__((noinline)) int frame_late(void)
+{
+	static int	last, delay, late;
+
+	delay += (GFX.DSFrame - last) * 5 - (SNES.NTSC ? 5 : 6);
+	last = GFX.DSFrame;
+	if (delay <= 0)
+		delay = late = 0;
+	else if (delay >= 2 * 5)
+		late = 1;
+	if (delay > 4 * 5)
+		delay = 4 * 5;
+	return late;
+}
+
+static __attribute__((noinline)) int frame_skip_end(void)
+{
+	int	big = DMA_vram_bytes >= 4096;
+	int	skip = CFG.SuperFX ? CFG.SuperFXFrameSkip : 0;
+	int	flip = PPU_flips != FlipsSeen;
+	int	late = skip != 4 || frame_late();
+
+	FlipsSeen = PPU_flips;
+	DMA_vram_bytes = 0;
+	if (flip)
+		FlipAge = 0;
+	else if (FlipAge < 255)
+		FlipAge++;
+	if (skip && FlipAge <= 8)
+	{
+		int drawn = FrameLines;
+
+		FrameLines = flip;	/* the next frame shows the new picture */
+		FrameSkipLeft = 0;
+		FrameDelays = 0;
+		return drawn;
+	}
+	if (skip == 4)
+		skip = late ? 2 : 0;
+	if (!FrameLines)
+	{
+		if (--FrameSkipLeft <= 0)
+			FrameLines = 1;
+		return 0;
+	}
+	if (skip && big && FrameDelays < skip)
+	{
+		FrameDelays++;		/* the lines of the next frame are drawn instead */
+		return 0;
+	}
+	FrameDelays = 0;
+	FrameSkipLeft = skip;
+	FrameLines = !skip;
+	return 1;
 }
 
 __attribute__((section(".itcm")))
@@ -263,6 +389,20 @@ int go()
 	}
 	
 	CPU.HCycles = SNES.UsedCycles;	
+	if (DMA_stall_lines)
+	{
+		/* a general DMA still runs: the 65816 waits for this whole line; an IRQ is
+		   taken once the DMA is over (GoIRQ only prepares the jump) */
+		DMA_stall_lines--;
+		if ((DMA_PORT[0x00]&0x10) && (!(DMA_PORT[0x00]&0x20) ||
+		    SNES.V_Count == (DMA_PORT[0x09]&0xff)+((DMA_PORT[0x0A]&0xff)<<8)))
+		{
+			GoIRQ();
+			DMA_PORT[0x11] = 0x80;
+		}
+	}
+	else
+	{
     if (DMA_PORT[0x00]&0x10) 
     {
       if (!(DMA_PORT[0x00]&0x20) ||
@@ -287,6 +427,7 @@ int go()
     CPU_goto(NB_CYCLES-CPU.HCycles); 
     if (CPU.IsBreak) 
     	return 0;
+	}
     CPU.HCycles = NB_CYCLES;
 
     if (CFG.SuperFX)
@@ -308,12 +449,14 @@ int go()
     {    
       /* HDMA also runs while the screen is blanked: Star Fox turns the
          screen on with a HDMA table for $2100 */
-      if (DMA_PORT[0x0C] && CFG.BG_Layer&0x80)
+      if (HdmaRuns && DMA_PORT[0x0C] && CFG.BG_Layer&0x80)
         HDMA_write();
       SNES.HDMA_line++;
 
       // draw line
-      if (CFG.Scaled)
+      if (!FrameLines)
+    	  ;
+      else if (CFG.Scaled)
     	  PPU_line_render_scaled();
       else
     	  PPU_line_render();
@@ -325,7 +468,9 @@ int go()
     	
       // V_blank
       SNES.v_blank = 0; DMA_PORT[0x10] = 0;
-      if (DMA_PORT[0x0C] && CFG.BG_Layer&0x80) {
+      int drawn = frame_skip_end();	/* sets FrameLines for the next frame */
+      HDMA_frame_check();
+      if (HdmaRuns && DMA_PORT[0x0C] && CFG.BG_Layer&0x80) {
         if (DMA_PORT[0x0C]&0x01) HDMA_transfert(0);
         if (DMA_PORT[0x0C]&0x02) HDMA_transfert(1);
         if (DMA_PORT[0x0C]&0x04) HDMA_transfert(2);
@@ -338,7 +483,8 @@ int go()
 //      memset(GFX.tiles_ry,8,4);
 /*      if (GFX.frame_d && (CFG.BG_Layer & 0x10))
         draw_sprites();*/
-      draw_frame();
+      if (drawn)
+        draw_frame();
       PPU_scroll_flush();
       SNES.HDMA_line = 0;
       PPU_PORT[0x02] = GFX.Old_SpriteAddress;

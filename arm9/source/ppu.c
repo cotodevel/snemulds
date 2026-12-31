@@ -116,7 +116,7 @@ int			NeedFlush4b;
  */
 
 t_TileZone	TileZones[8];
-static int	ZoneEnd = 8;	/* zones from this one on are reserved (see Tilt) */
+IN_DTCM static int	ZoneEnd = 8;	/* zones from this one on are reserved (see Tilt) */
 static void	Tilt_reset(void);
 uint32		Mode7TileZone;
 
@@ -139,7 +139,7 @@ t_TileZone	*SNESToDS_TileAddress[8*4];
 /* Mode 1, BG3 priority bit ($2105.3): only the high priority tiles of BG3
    go in front of everything. When the BG3 map has none, BG3 stays behind.
    Updated whenever BG3 map is converted (draw_plane). */
-int		BG3HasHighPriorityTiles = 1;
+IN_DTCM int		BG3HasHighPriorityTiles = 1;
 
 /* Mode 1: every visible BG1 tile has the priority bit (menus, frames).
    BG1 then goes in front of the priority 2 sprites, as on the SNES
@@ -149,11 +149,37 @@ int		BG3HasHighPriorityTiles = 1;
    Updated whenever the BG1 map is converted (draw_plane). */
 int		BG1AllHigh = 0;
 
+/* Mode 0: the BG2 tiles shown all have the priority bit, and the BG1 tiles
+   shown have none (Yoshi's Island title: logo on BG2, sky on BG1). BG2
+   then goes in front of BG1, as on the SNES (BG1H > BG2H > BG1L > BG2L),
+   with the priority 3 sprites (draw_sprites). Set by renderMode1() from
+   the map rows that the mode 0 lines show (mode0_rows_line). */
+IN_DTCM int		BG2Front = 0;
+static uint32	Mode0Rows[2][2], Mode0RowsLast[2][2];	/* [bg][rows 0-31, 32-63] */
+
+/* BG modes of the lines (bit n: mode n), this frame and the last one */
+IN_DTCM static uint32	ModesNow, ModesLast;
+
+/* Mode 0: BG1 takes the DS palettes 8-15 (see PPU_set_layout), unless the
+   frame has lines of modes 1-6 too: they show the same BG1 map with the
+   palettes 0-7 (Yoshi's Island, Nintendo screen: mode 1 between mode 0
+   lines). The map is then drawn as for mode 1 whatever the mode of the
+   draw. */
+static inline int BG1_pal8(int bg, int bg_mode)
+{
+	return (bg == 0 && bg_mode == 2 && !((ModesNow | ModesLast) & 0x7E)) ? 8 : 0;
+}
+
 /* DS map that draw_plane_body fills, when not the BG's own map (BG3 split). */
 static uint16 *BG3DrawTarget = NULL;
 
-uint16		ToUpdate2b[100];
-uint16		ToUpdate4b[100];
+/* Tiles changed since the last drawing, one entry each (flag 0x80 of the
+   tile): room for every tile of the 64 KB of VRAM, so that the queue never
+   overflows. It held 100: Star Fox changes about 670 tiles per picture, the
+   overflow cleared their marks and the plane was drawn again (its 1024 map
+   entries, and the tiles again). */
+uint16		ToUpdate2b[0x10000/16];
+uint16		ToUpdate4b[0x10000/32];
 
 int	PPU_get_bgmode(int mode, int bg)
 {
@@ -489,7 +515,7 @@ int		PPU_AddTile2InCache(t_TileZone *tilezone, int addr)
   	  	{
   	  		ToUpdate2b[NeedUpdate2b] = addr/16;
   	  		GFX.tiles2b_def[addr/16] |= 0x80;
-	  	  	if (++NeedUpdate2b >= 100)
+	  	  	if (++NeedUpdate2b >= (int)(sizeof(ToUpdate2b)/sizeof(ToUpdate2b[0])))
 	  	  	{
   		  		GFX.tiles_def[addr/8192] = 0; // Flush all
   		  		NeedFlush2b = 1;
@@ -509,7 +535,7 @@ int		PPU_AddTile4InCache(t_TileZone *tilezone, int addr)
   	  	{
   	  		ToUpdate4b[NeedUpdate4b] = addr/32;
   	  		GFX.tiles4b_def[addr/32] |= 0x80;
-	  	  	if (++NeedUpdate4b >= 100)
+	  	  	if (++NeedUpdate4b >= (int)(sizeof(ToUpdate4b)/sizeof(ToUpdate4b[0])))
 	  	  	{
   		  		GFX.tiles_def[addr/8192] = 0; // Flush all
   		  		NeedFlush4b = 1;
@@ -550,34 +576,35 @@ void check_tile()
   	add_tile_4(tilebase, (addr-tilebase)/32);
   	return;  	
   }*/
-  /* The tile is queued for PPU_updateCache() in every DS zone that holds its
-     8 KB block, one entry per BG, whatever its depth (mode 0 has four 2 bit
-     BGs, a BG can keep an entry from an earlier mode). The flags may stay only
-     when all of them are queued: a zone left out kept the old tile, which a
-     game sending the same data again every frame used to hide. */
+  /* The tile is queued for PPU_updateCache(), which converts it in every DS
+     zone that holds it, whatever its depth (mode 0 has four 2 bit BGs, a zone
+     can stay from an earlier mode or base). The zones are found by their
+     range, not by the slots of the block, one per BG: Star Fox shows its 3D
+     picture from $0000 or from $6000 by turns, both zones hold the 8 KB at
+     $6000, and the slots name only the last one. The flags may stay only when
+     the tile is queued. */
   if ((GFX.tiles_def[addr/8192]>>4) != 0)
   {
-  	t_TileZone	*seen[4];
-  	int			n = 0, leave = 1, bg, k;
+  	int		need2 = 0, need4 = 0, leave = 1, k;
 
-  	for (bg = 0; bg < 4; bg++)
+  	for (k = 2; k < 8; k++)
   	{
-  		t_TileZone *tz = SNESToDS_TileAddress[((addr>>13)<<2)+bg];
-  		if (!tz)
+  		t_TileZone *tz = &TileZones[k];
+
+  		if (!tz->depth || (uint32)((addr - tz->base) & 0xFFFF) >= (uint32)tz->depth * 8192)
   			continue;
-  		for (k = 0; k < n && seen[k] != tz; k++)
-  			;
-  		if (k < n)
-  			continue;
-  		seen[n++] = tz;
   		if (tz->depth == 2)
-  			leave &= PPU_AddTile2InCache(tz, addr);
+  			need2 = 1;
   		else if (tz->depth == 4)
-  			leave &= PPU_AddTile4InCache(tz, addr);
+  			need4 = 1;
   		else
   			leave = 0;	/* 256 colors: not queued, converted again when drawn */
   	}
-  	if (n && leave)
+  	if (need2)
+  		leave &= PPU_AddTile2InCache(NULL, addr);
+  	if (need4)
+  		leave &= PPU_AddTile4InCache(NULL, addr);
+  	if ((need2 | need4) && leave)
   		return;
   }
   GFX.tiles2b_def[addr/16] = 0;
@@ -608,36 +635,33 @@ void	PPU_updateCache()
 		NeedFlush2b = NeedUpdate2b = 0;
 	}
 
-  	t_TileZone	*tilezone1;
-  	t_TileZone	*tilezone2;
-
+	/* in every zone that holds the tile, as check_tile() queues it */
 	for (i = 0; i < NeedUpdate4b; i++)
 	{
-		int addr = ToUpdate4b[i]*32;
+		int addr = ToUpdate4b[i]*32, k;
+
 		GFX.tiles4b_def[ToUpdate4b[i]] = 0;
-		int bg;
-		/* every BG, as check_tile() queues them all */
-		for (bg = 0, tilezone1 = NULL; bg < 4; bg++, tilezone1 = tilezone2)
+		for (k = 2; k < 8; k++)
 		{
-			tilezone2 = SNESToDS_TileAddress[((addr>>13)<<2)+bg];
-			if (tilezone1 != tilezone2 && 
-			    tilezone2 && tilezone2->depth == 4 && ((addr-tilezone2->base)&0xFFFF)/32 < 1024)
-				add_tile_4(tilezone2->base, tilezone2->DSVRAMAddress, ((addr-tilezone2->base)&0xFFFF)/32);
+			t_TileZone *tz = &TileZones[k];
+			uint32 n = ((addr - tz->base) & 0xFFFF) / 32;
+
+			if (tz->depth == 4 && n < 1024)
+				add_tile_4(tz->base, tz->DSVRAMAddress, n);
 		}
-			
 	}
 	for (i = 0; i < NeedUpdate2b; i++)
 	{
-		int addr = ToUpdate2b[i]*16;
+		int addr = ToUpdate2b[i]*16, k;
+
 		GFX.tiles2b_def[ToUpdate2b[i]] = 0;
-		int bg;
-		/* every BG: in mode 0 all four have 4 colors */
-		for (bg = 0, tilezone1 = NULL; bg < 4; bg++, tilezone1 = tilezone2)
+		for (k = 2; k < 8; k++)
 		{
-			tilezone2 = SNESToDS_TileAddress[((addr>>13)<<2)+bg];
-			if (tilezone1 != tilezone2 && 
-			    tilezone2 && tilezone2->depth == 2 && ((addr-tilezone2->base)&0xFFFF)/16 < 1024)
-				add_tile_2(tilezone2->base, tilezone2->DSVRAMAddress, ((addr-tilezone2->base)&0xFFFF)/16);
+			t_TileZone *tz = &TileZones[k];
+			uint32 n = ((addr - tz->base) & 0xFFFF) / 16;
+
+			if (tz->depth == 2 && n < 1024)
+				add_tile_2(tz->base, tz->DSVRAMAddress, n);
 		}
 	}
 	
@@ -753,7 +777,7 @@ static int	Tile16Row[4], Tile16Col[4];
  */
 static int	ScrollMin[3][2], ScrollMax[3][2];	/* current frame, [bg][x/y] */
 static int	ScrollLMin[3][2], ScrollLMax[3][2];	/* last frame */
-static int	ScrollValid;		/* ScrollL* hold a frame */
+IN_DTCM static int	ScrollValid;		/* ScrollL* hold a frame */
 
 static void scroll_range_frame(void)
 {
@@ -810,7 +834,7 @@ static int tile16_window(int bg);
  * pause screen, BG2) kept a DS map drawn for the other size. Returns 1
  * when the plane must be drawn again.
  */
-static int	Tile16Last[4] = { -1, -1, -1, -1 };
+IN_DTCM static int	Tile16Last[4] = { -1, -1, -1, -1 };
 
 static int plane_check(int bg)
 {
@@ -885,6 +909,8 @@ static uint16 *PPU_plane_tiles(int bg)
 //__attribute__((section(".itcm")))
 static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
 {
+  /* mode 0: BG1 takes the DS palettes 8-15, see PPU_set_layout() */
+  int		pal1 = BG1_pal8(bg, bg_mode);
   int		i, j, map_address;
   int		tilenb, f, p;  	
   uint16	*map_ptr;
@@ -947,7 +973,7 @@ static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int
   	{
   		//tilenb = *map_ptr++;
   		tilenb = map_ptr[i];
-  		p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14;
+  		p = ((tilenb&0x1c00) >> 10) + pal1; f = (tilenb&0xc000) >> 14;
   		if (bg == 2)
   		{
   			if ((tilenb&0x3ff) != 0)
@@ -973,7 +999,7 @@ static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int
   	for (i = 0; i < 64*64; i++)
   	{
   		tilenb = map_ptr[i];
-  		p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14; tilenb &= 0x3ff;
+  		p = ((tilenb&0x1c00) >> 10) + pal1; f = (tilenb&0xc000) >> 14; tilenb &= 0x3ff;
   		if (!TILE_DEF(tilenb))
   		{ 		
   			add_tile(GFX.tile_address[bg], vram_addr, tilenb);
@@ -989,7 +1015,7 @@ static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int
   	for (i = 0; i < 64*32; i++)
   	{
   		tilenb = map_ptr[i];
-  		p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14;
+  		p = ((tilenb&0x1c00) >> 10) + pal1; f = (tilenb&0xc000) >> 14;
   		if (bg == 2)
   		{
   			if ((tilenb&0x3ff) != 0)
@@ -1014,7 +1040,7 @@ static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int
   	for (i = 0; i < 32*64; i++)
   	{
   		tilenb = map_ptr[i];
-  		p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14;
+  		p = ((tilenb&0x1c00) >> 10) + pal1; f = (tilenb&0xc000) >> 14;
   		if (bg == 2)
   		{
   			if ((tilenb&0x3ff) != 0)
@@ -1053,7 +1079,7 @@ static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int
         tilenb = map_ptr[(i&31)+((i >> 5) << 10)];
         i &= 31;
         
-        p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14; tilenb &= 0x3ff;
+        p = ((tilenb&0x1c00) >> 10) + pal1; f = (tilenb&0xc000) >> 14; tilenb &= 0x3ff;
         
         /* Each of the four 8x8 tiles is checked: a VRAM write can
            invalidate one of them alone. */
@@ -1109,8 +1135,8 @@ static void	draw_plane_body(int bg, int bg_mode, int nb_tilex, int nb_tiley, int
  * shown by the free DS BG3 layer at the back. Each map keeps a transparent
  * tile where the other one has a tile.
  */
-int		BG3Split = 0;			/* at least one map is split */
-int		BG3SplitCount = 0;		/* splits done (statistics) */
+IN_DTCM int		BG3Split = 0;			/* at least one map is split */
+IN_DTCM int		BG3SplitCount = 0;		/* splits done (statistics) */
 #define BG3_BACK_MARK 0xFE		/* map_def value of the back map blocks */
 
 /* The last BG3 maps drawn. A game can show two of them in one frame by
@@ -1478,6 +1504,7 @@ void	draw_plane(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
 
 void	draw_plane_withpriority(int bg, int bg_mode, int nb_tilex, int nb_tiley, int tile_size)
 {
+  int		pal1 = BG1_pal8(bg, bg_mode);
   int		i, map_address;
   int		tilenb, f, p, pr;  	
   uint16	*map_ptr;
@@ -1539,7 +1566,7 @@ void	draw_plane_withpriority(int bg, int bg_mode, int nb_tilex, int nb_tiley, in
   	for (i = nb_tilex*nb_tiley; i >= 0; i--)
   	{
   		tilenb = map_ptr[i];
-  		p = (tilenb&0x1c00) >> 10; f = (tilenb&0xc000) >> 14;
+  		p = ((tilenb&0x1c00) >> 10) + pal1; f = (tilenb&0xc000) >> 14;
   		pr = (tilenb&0x2000);
   	    tilenb &= 0x3ff;
   		if (!TILE_DEF(tilenb))
@@ -1624,13 +1651,31 @@ int		map_duplicate4(int snes_block)
 }
 
 
+/* Were the tiles of the plane converted since they last changed?
+   draw_plane_body() marks every 8 KB block of the base (two of them for 4
+   colors, four for 16) and check_tile() clears the mark of a block whose
+   tile changed, when the tile is not queued. Only the first block was
+   checked: Star Fox sends its 21 KB picture to three blocks, more tiles than
+   the queue holds, and those of the other blocks were not converted. */
+static inline int plane_tiles_drawn(int bg, int bg_mode)
+{
+	int	z = GFX.tile_address[bg] >> 13;
+	int	n = bg_mode == 4 ? 4 : bg_mode == 2 ? 2 : 1;
+	int	k;
+
+	for (k = 0; k < n; k++)
+		if (!(GFX.tiles_def[(z + k) & 7] & (1 << bg)))
+			return 0;
+	return 1;
+}
+
 void draw_plane_32_30(unsigned char bg, unsigned char bg_mode)
 {
   int nb_tilex, nb_tiley;
   int tile_size;
   int moved = plane_check(bg);
   if (!moved && (GFX.map_def[GFX.map_slot[bg]] & (1<<bg)) &&
-  	  (GFX.tiles_def[GFX.tile_address[bg]>>13] & (1<<bg)))
+  	  plane_tiles_drawn(bg, bg_mode))
   {
   	if (!(PPU_PORT[0x05]&(0x10 << bg)))
   	{
@@ -1690,7 +1735,7 @@ void draw_plane_64_30(unsigned char bg, unsigned char bg_mode)
   int moved = plane_check(bg);
   if (!moved && (GFX.map_def[GFX.map_slot[bg]]   & (1<<bg)) &&
   	  (GFX.map_def[GFX.map_slot[bg]+1] & (1<<bg)) &&
-  	  (GFX.tiles_def[GFX.tile_address[bg]>>13] & (1<<bg)))
+  	  plane_tiles_drawn(bg, bg_mode))
   {
   	if (!(PPU_PORT[0x05]&(0x10 << bg)))
   	{
@@ -1738,7 +1783,7 @@ void draw_plane_32_60(unsigned char bg, unsigned char bg_mode)
 
   if (!moved && (GFX.map_def[GFX.map_slot[bg]]   & (1<<bg)) &&
   	  (GFX.map_def[GFX.map_slot[bg]+1] & (1<<bg)) && 
-  	  (GFX.tiles_def[GFX.tile_address[bg]>>13] & (1<<bg)))
+  	  plane_tiles_drawn(bg, bg_mode))
   {
   	if (!(PPU_PORT[0x05]&(0x10 << bg)))
   	{
@@ -1782,7 +1827,7 @@ void draw_plane_64_60(unsigned char bg, unsigned char bg_mode)
   	  (GFX.map_def[GFX.map_slot[bg]+1] & (1<<bg)) && 
   	  (GFX.map_def[GFX.map_slot[bg]+2] & (1<<bg)) &&
   	  (GFX.map_def[GFX.map_slot[bg]+3] & (1<<bg)) &&
-  	  (GFX.tiles_def[GFX.tile_address[bg]>>13] & (1<<bg)))
+  	  plane_tiles_drawn(bg, bg_mode))
   {
   	if (!(PPU_PORT[0x05]&(0x10 << bg)))
   	{
@@ -1886,6 +1931,10 @@ void draw_sprites(/*unsigned char pf*/)
 			if (GFX.spr_info[i].pf_priority == 3 && BG1AllHigh &&
 			    CFG.LayersConf == 0 && CFG.TilePriorityBG == -1 &&
 			    !(PPU_PORT[0x05]&8))
+				sprite.pr = 0;
+			/* BG2 moved to DS priority 0 (BG2Front): the same */
+			if (GFX.spr_info[i].pf_priority == 3 && BG2Front &&
+			    CFG.LayersConf == 0 && CFG.TilePriorityBG == -1)
 				sprite.pr = 0;
 			/* BG3 in front of everything (BG3H > OBJ3 > BG1H > BG2H >
 			   OBJ2): BG1 cannot move up, the priority 2 sprites go
@@ -2062,7 +2111,7 @@ void draw_sprites(/*unsigned char pf*/)
    start at any line: a BG that the game shows on a part of the screen only
    (Donkey Kong Country, player menu) was not converted when the drawing always
    started outside of this part, and kept its old picture. */
-static uint8	LayersNow, LayersBefore;	/* this frame so far, last frame */
+IN_DTCM static uint8	LayersNow, LayersBefore;	/* this frame so far, last frame */
 
 static inline void Layers_line(void)
 {
@@ -2077,6 +2126,97 @@ static inline void Layers_line(void)
 	LayersNow |= PPU_PORT[0x2C] | PPU_PORT[0x2D];
 }
 
+/* Map rows of BG1 and BG2 shown on the mode 0 lines, see BG2Front */
+static inline void mode0_rows_line(void)
+{
+	static int	last;
+	int			bg;
+
+	if (SNES.V_Count < last)
+	{
+		memcpy(Mode0RowsLast, Mode0Rows, sizeof(Mode0Rows));
+		memset(Mode0Rows, 0, sizeof(Mode0Rows));
+		ModesLast = ModesNow;
+		ModesNow = 0;
+	}
+	last = SNES.V_Count;
+	ModesNow |= 1 << (PPU_PORT[0x05]&7);
+	if ((PPU_PORT[0x05]&7) != 0)
+		return;
+	for (bg = 0; bg < 2; bg++)
+		if ((PPU_PORT[0x2C] | PPU_PORT[0x2D]) & (1<<bg))
+		{
+			int sh = (PPU_PORT[0x05] & (0x10<<bg)) ? 4 : 3;
+			int row = ((SNES.V_Count + PPU_PORT[0x0E + 2*bg]) >> sh) &
+					  ((PPU_PORT[0x07+bg] & 2) ? 63 : 31);
+
+			Mode0Rows[bg][row>>5] |= 1u << (row&31);
+		}
+}
+
+/* Is a 2bpp tile of a BG all transparent? */
+static int tile2_empty(int bg, int t)
+{
+	const uint32 *p = (const uint32 *)(SNESC.VRAM +
+		((GFX.tile_address[bg] + (t & 1023)*16) & 0xFFFF));
+
+	return !(p[0] | p[1] | p[2] | p[3]);
+}
+
+/* Mode 0: the tiles on the given map rows of a BG. Bit 0: a visible tile
+   with the priority bit, bit 1: a visible tile without it. */
+static int mode0_rows_tiles(int bg, const uint32 *rows)
+{
+	const uint8	*vr = SNESC.VRAM;
+	int			sc = PPU_PORT[0x07+bg] & 3, t16 = (PPU_PORT[0x05] & (0x10<<bg)) != 0;
+	int			base = GFX.map_slot[bg] << 11, row, col, found = 0;
+
+	for (row = 0; row < 64; row++)
+	{
+		if (!(rows[row>>5] & (1u << (row&31))))
+			continue;
+		for (col = 0; col < ((sc & 1) ? 64 : 32); col++)
+		{
+			int a = base + (row&31)*64 + (col&31)*2 + ((col>>5) ? 0x800 : 0) +
+					((row>>5) ? ((sc & 1) ? 0x1000 : 0x800) : 0);
+			int e = vr[a & 0xFFFF] | (vr[(a+1) & 0xFFFF] << 8), t = e & 0x3FF;
+			int bit = (e & 0x2000) ? 1 : 2;
+
+			if (found & bit)
+				continue;
+			if (!tile2_empty(bg, t) || (t16 && (!tile2_empty(bg, t+1) ||
+				!tile2_empty(bg, t+16) || !tile2_empty(bg, t+17))))
+			{
+				found |= bit;
+				if (found == 3)
+					return 3;
+			}
+		}
+	}
+	return found;
+}
+
+static void BG2Front_update(void)
+{
+	int	old = BG2Front;
+
+	BG2Front = 0;
+	if ((PPU_PORT[0x05]&7) == 0)
+	{
+		uint32 r1[2], r2[2];
+		int k;
+
+		for (k = 0; k < 2; k++)
+		{
+			r1[k] = Mode0Rows[0][k] | Mode0RowsLast[0][k];
+			r2[k] = Mode0Rows[1][k] | Mode0RowsLast[1][k];
+		}
+		BG2Front = !(mode0_rows_tiles(0, r1) & 1) && mode0_rows_tiles(1, r2) == 1;
+	}
+	if (BG2Front != old)
+		GFX.Sprites_table_dirty = 1;	/* their priority depends on it */
+}
+
 static inline uint32 Layers_shown(void)
 {
 	return LayersBefore | LayersNow | PPU_PORT[0x2C] | PPU_PORT[0x2D];
@@ -2087,6 +2227,17 @@ void renderMode1(NB_BG, MODE_1, MODE_2, MODE_3, MODE_4)
    uint32 SB;
 
    BG3_maps_check();
+   if (CFG.LayersConf == 0 && CFG.TilePriorityBG == -1)
+     BG2Front_update();
+   {
+     /* the palettes of the BG1 map change (BG1_pal8): draw it again */
+     static int pal8;
+     int now = BG1_pal8(0, PPU_get_bgmode(PPU_PORT[0x05]&7, 0));
+
+     if (now != pal8)
+       GFX.map_def[GFX.map_slot[0]] &= ~1;
+     pal8 = now;
+   }
 
    SB = Layers_shown()&CFG.BG_Layer&((1<<NB_BG)-1);
    
@@ -2173,6 +2324,14 @@ void PPU_RenderLineMode1(uint32 NB_BG, uint32 MODE_1, uint32 MODE_2, uint32 MODE
   /* BG1 made of high priority tiles only: in front of the priority 2
      sprites (they are at DS priority 1); see BG1AllHigh */
   if (CFG.TilePriorityBG == -1 && (SB&0x01) && BG1AllHigh && !(PPU_PORT[0x05]&8)) order[0] = 0;
+
+  /* BG2 in front of BG1, see BG2Front */
+  if (CFG.TilePriorityBG == -1 && BG2Front && (SB&0x02) && (PPU_PORT[0x05]&7) == 0)
+  {
+  	order[1] = 0;
+  	if (order[0] == 0)
+  		order[0] = 1;
+  }
 
   /* SPRITE MAINSCREEN : 1 0 */
   if ((SB&0x04) && (PPU_PORT[0x05]&8) && BG3TilePriority > 0 && BG3_has_high()) order[2] = 0;
@@ -2362,10 +2521,15 @@ void PPU_reset()
   
   NeedUpdate2b = NeedUpdate4b = NeedFlush2b = NeedFlush4b = 0;
 
-  memset(ToUpdate2b, 0, 100);
-  memset(ToUpdate4b, 0, 100);
+  memset(ToUpdate2b, 0, sizeof(ToUpdate2b));
+  memset(ToUpdate4b, 0, sizeof(ToUpdate4b));
   
   GFX.spr_bank = 0;	
+
+  /* The DS palette may hold the colors of the game played before: W2122
+     writes a color only when it changes. */
+  for (i = 0; i < 256; i++)
+    PPU_setPalette(i, GFX.SNESPal[i]);
 }
 
 inline void	PPU_setBackColor(uint rgb)
@@ -2407,10 +2571,523 @@ void	update_scrollx(int bg)
 #endif
 
 
+/*
+ * Colors 0-3 of the 16 DS BG palettes, by SNES mode of the line (the other
+ * colors are always DS color n = SNES color n):
+ *   mode 0  four BGs with 4 colors: DS palettes 0-7 hold the BG2 palettes
+ *           (SNES colors 32-63), 8-15 the BG1 ones (SNES 0-31). BG3 and BG4
+ *           do not have their own yet.
+ *   mode 1  DS palettes 0-7 are the SNES ones (BG1, BG2), 8-15 hold the
+ *           BG3 palettes (SNES 0-31).
+ *   others  DS color n = SNES color n.
+ * A frame can mix modes (Yoshi's Island title: mode 0 above, mode 7 below):
+ * PPU_updateGFX() changes the layout between the lines.
+ */
+IN_DTCM static volatile int	PalLayout = 2;
+
+static inline int pal_source(int layout, int q, int c)
+{
+	if (q >= 8 && layout != 2)
+		return ((q-8)<<2) + c;
+	if (q < 8 && layout == 0)
+		return 32 + (q<<2) + c;
+	return (q<<4) + c;
+}
+
+static void PPU_set_layout(int layout)
+{
+	int	q, c;
+
+	for (q = 0; q < 16; q++)
+		for (c = (q == 0); c < 4; c++)	/* DS color 0 is the back color */
+			BG_PALETTE[(q<<4)+c] = GFX.SNESPal[pal_source(layout, q, c)];
+	PalLayout = layout;
+}
+
 //__attribute__((section(".itcm"))) //if in ITCM, causes crashes after beating DKC3 1st boss
+/*
+ * The DS shows LineShown: the H-blank interrupt sets the registers of each
+ * line from it. The emulation writes GFX.lineInfo while it runs a SNES frame,
+ * and draw_screen() converts the tiles and maps of the frame only at its end,
+ * or later at the DS V-blank. The lines of the next frame may already use
+ * other tiles: Star Fox draws its 3D picture in two places of VRAM by turns
+ * and shows one or the other with $210B. Read as they were written, they
+ * showed an older picture or garbage for a DS frame or two. The lines go to
+ * the other buffer at the end of the frame (LineDone), shown once drawn.
+ */
+static t_GFX_lineInfo LineBuf[2][192];
+IN_DTCM static t_GFX_lineInfo *LineShown = LineBuf[0];
+#define LineDone	(LineShown == LineBuf[0] ? LineBuf[1] : LineBuf[0])
+
+/*
+ * Line DMA. The H-blank interrupt costs about 6 % of the ARM9 time, most of it
+ * to enter and leave it 263 times per DS frame. The DMA channels of the DS can
+ * do the same work: started at each H-blank of lines 0-191, each one copies the
+ * next row of a table to a group of registers.
+ *
+ * The registers are in five groups (columns). linedma_build() computes what
+ * the interrupt would leave in them after each line; a column whose value
+ * changes inside the frame gets a table and a DMA channel, the others are
+ * written once per frame. The tables are in the free part of VRAM banks H and
+ * I (LCDC mode, 32 KB after the memory maps of the 65816): fast memory outside
+ * the caches, which a DMA does not see.
+ *
+ * Not done by DMA, the interrupt stays for the frame (LineTab.ok = 0): a
+ * change of sprite bank below line 0, the bilinear filter of the scaled
+ * modes, five columns that change (the DS has four channels), more than
+ * LAY_MAX palette layouts.
+ *
+ * A frame with several palette layouts (mode 1 above mode 7, ...) keeps two
+ * interrupts for each change, see linelay_sync(): the palette has to change
+ * in the H-blank of one line, and the H-blank interrupt cannot be asked for
+ * one line only. The V-count interrupt comes at the start of that line and
+ * lets one H-blank interrupt through.
+ */
+enum { LC_BG, LC_AFF, LC_DCR, LC_BLD, LC_BACK, LC_NB };
+#define LR_NB	13		/* words of registers: 6 + 4 + 1 + 1 + 1 */
+#define LAY_MAX	6		/* palette layouts in a frame */
+
+#define LDMA_BUF(b)		(0x0689C000 + (b) * 0x4000)
+#define LDMA_GO			(0x80000000u | (2 << 27) | (1 << 25))	/* on, at each H-blank, repeat */
+#define LDMA_32			(1 << 26)
+#define LDMA_DST_FIXED	(2 << 21)
+#define LDMA_DST_RELOAD	(3 << 21)	/* goes up, back to the start at each H-blank */
+
+static const struct {
+	uint8	first, words;	/* in the LR_NB words */
+	uint16	offset;			/* of the table in a buffer */
+	uint16	size;			/* of a row, bytes */
+	uint32	dest;
+	uint32	control;
+} LineCol[LC_NB] = {
+	{  0, 6, 0x0000, 24, 0x04000008, LDMA_32 | LDMA_DST_RELOAD | 6 },	/* BGnCNT, scrolls */
+	{  6, 4, 0x1200, 16, 0x04000030, LDMA_32 | LDMA_DST_RELOAD | 4 },	/* affine BG3 */
+	{ 10, 1, 0x1E00,  4, 0x04000000, LDMA_32 | LDMA_DST_FIXED | 1 },	/* DISPCNT */
+	{ 11, 1, 0x2100,  4, 0x04000050, LDMA_32 | LDMA_DST_FIXED | 1 },	/* BLDCNT, BLDALPHA */
+	{ 12, 1, 0x2400,  2, 0x05000000, LDMA_DST_FIXED | 1 },				/* back color, 16 bits */
+};
+
+typedef struct {
+	uint32	row0[LR_NB];	/* registers of line 0 */
+	uint8	ok;				/* shown by DMA */
+	uint8	vary;			/* columns with a table */
+	uint8	set;			/* columns that a line writes */
+	uint8	nlay;			/* palette layouts, 0: every line is blank */
+	uint8	lay[LAY_MAX];
+	uint8	layline[LAY_MAX];	/* first line of each, 0 for the first one */
+	signed char	bank;	/* sprite bank set at line 0, -1: none (sint8 is not signed here) */
+} t_LineTab;
+
+static t_LineTab LineTab[2];			/* as LineBuf */
+static uint32 LineRegsEnd[LR_NB];		/* registers after line 191 of the last table built */
+IN_DTCM static t_LineTab * volatile LineDmaOn;	/* table the DMA channels read */
+IN_DTCM static t_LineTab * volatile LineDmaNew;	/* table to start at the next H-blank */
+IN_DTCM static int LineDmaChans;
+IN_DTCM volatile int PPU_line_dma;		/* the H-blank interrupt does not set the lines */
+
+typedef uint32 __attribute__((may_alias)) uint32_alias;
+typedef char t_GFX_lineInfo_check[(sizeof(t_GFX_lineInfo) == 56 &&
+	__builtin_offsetof(t_GFX_lineInfo, lDISPLAY_CR) == 12 &&
+	__builtin_offsetof(t_GFX_lineInfo, lBACK_color) == 32 &&
+	__builtin_offsetof(t_GFX_lineInfo, lBLEND) == 36 &&
+	__builtin_offsetof(t_GFX_lineInfo, CY) == 52) ? 1 : -1];
+
+#ifdef LINE_DMA_STATS
+static uint32 LineStat[16];	/* 0 built, 1 by DMA, 2-5 why not, 6 columns seen, 7 several layouts, 8-12 by channels */
+#define LINE_STAT(i)	(LineStat[i]++)
+#else
+#define LINE_STAT(i)
+#endif
+
+static inline void linecol_put(int c, uint32 base, int y, const uint32 *regs)
+{
+	const uint32 *s = regs + LineCol[c].first;
+
+	if (c == LC_BACK)
+		((uint16 *)(base + LineCol[LC_BACK].offset))[y] = *s;
+	else
+	{
+		uint32 *d = (uint32 *)(base + LineCol[c].offset) + y * LineCol[c].words;
+		int n = LineCol[c].words;
+
+		do
+			*d++ = *s++;
+		while (--n);
+	}
+}
+
+#define LSET(i, v, col)	do { uint32 v_ = (v); if (cur[i] != v_) { cur[i] = v_; ch |= 1 << (col); } } while (0)
+
+/* The tables of buffer b for these lines, as PPU_updateGFX() would set the
+   registers. 0: these lines need the interrupt. */
+static int linedma_build(const t_GFX_lineInfo *l, int b)
+{
+	t_LineTab *t = &LineTab[b];
+	uint32 base = LDMA_BUF(b);
+	uint32 cur[LR_NB], vary = 0, set = 0;
+	uint8 first[LC_NB];
+	int y, c, i, nlay = 0, bank = -1;
+
+	LINE_STAT(0);
+	t->ok = 0;
+	memcpy(cur, LineRegsEnd, sizeof(cur));
+	for (y = 0; y < 192; y++, l++)
+	{
+		const uint32_alias *w = (const uint32_alias *)l;
+		int mode = w[0];
+		uint32 ch = 0, rowset;
+
+		if (mode & 0xf8)
+		{
+			if (mode == -1)		/* blank line */
+			{
+				LSET(10, MODE_0_2D, LC_DCR);
+				LSET(12, 0, LC_BACK);
+				rowset = (1 << LC_DCR) | (1 << LC_BACK);
+			}
+			else if ((mode & 0x30) && y == 0)	/* sprite bank: no register */
+			{
+				bank = (mode & 0x10) ? 0 : 1;
+				rowset = 0;
+			}
+			else
+			{
+				LINE_STAT((mode & 0x30) ? 2 : 3);
+				return 0;
+			}
+		}
+		else
+		{
+			int lay = mode == 0 ? 0 : mode == 1 ? 1 : 2;
+
+			if (!nlay)
+				t->lay[nlay++] = lay, t->layline[0] = 0;
+			else if (t->lay[nlay-1] != lay && y < 191)	/* row 191 is never shown */
+			{
+				if (nlay == LAY_MAX)
+				{
+					LINE_STAT(4);
+					return 0;
+				}
+				t->lay[nlay] = lay;
+				t->layline[nlay++] = y;
+			}
+			LSET(10, w[3], LC_DCR);
+			LSET(12, w[8] & 0xFFFF, LC_BACK);
+			if (mode == 7)
+			{
+				LSET(6, w[10], LC_AFF);
+				LSET(7, w[11], LC_AFF);
+				LSET(8, w[12], LC_AFF);
+				LSET(9, w[13], LC_AFF);
+				LSET(1, (cur[1] & 0xFFFF) | (((BG_MOSAIC_ON | (w[2] >> 16)) & 0xFFFF) << 16), LC_BG);
+				rowset = (1 << LC_DCR) | (1 << LC_BACK) | (1 << LC_AFF) | (1 << LC_BG);
+			}
+			else
+			{
+				LSET(0, w[1], LC_BG);
+				LSET(1, w[2], LC_BG);
+				LSET(2, w[4], LC_BG);
+				LSET(3, w[5], LC_BG);
+				LSET(4, w[6], LC_BG);
+				LSET(5, w[7], LC_BG);
+				LSET(11, w[9], LC_BLD);
+				rowset = (1 << LC_DCR) | (1 << LC_BACK) | (1 << LC_BG) | (1 << LC_BLD);
+				if ((w[3] & 7) == 3)	/* affine BG3, see Tilt */
+				{
+					LSET(6, w[10], LC_AFF);
+					LSET(7, w[11], LC_AFF);
+					LSET(8, w[12], LC_AFF);
+					LSET(9, w[13], LC_AFF);
+					rowset |= 1 << LC_AFF;
+				}
+			}
+		}
+		if (rowset & ~set)
+		{
+			for (c = 0; c < LC_NB; c++)
+				if (((rowset & ~set) >> c) & 1)
+					first[c] = y;
+			set |= rowset;
+		}
+		if (y == 0)
+			memcpy(t->row0, cur, sizeof(cur));
+		else if (ch & ~vary)
+		{
+			/* columns that change for the first time: the lines above have
+			   the value of line 0 */
+			for (c = 0; c < LC_NB; c++)
+				if (((ch & ~vary) >> c) & 1)
+					for (i = 0; i < y; i++)
+						linecol_put(c, base, i, t->row0);
+			vary |= ch;
+			if (vary == (1 << LC_NB) - 1)
+			{
+				LINE_STAT(5);
+				return 0;
+			}
+		}
+		for (c = 0; c < LC_NB; c++)
+			if ((vary >> c) & 1)
+				linecol_put(c, base, y, cur);
+	}
+	/* Lines above the first one that writes a column keep what the last line
+	   left: the same frame is shown several times. */
+	for (c = 0; c < LC_NB; c++)
+		if (((vary >> c) & 1) && first[c] > 0)
+		{
+			for (i = 0; i < LineCol[c].words; i++)
+				t->row0[LineCol[c].first + i] = cur[LineCol[c].first + i];
+			for (i = 0; i < first[c]; i++)
+				linecol_put(c, base, i, cur);
+		}
+	memcpy(LineRegsEnd, cur, sizeof(cur));
+	t->vary = vary;
+	t->set = set;
+	t->nlay = nlay;
+	t->bank = bank;
+	t->ok = 1;
+#ifdef LINE_DMA_STATS
+	LineStat[1]++;
+	LineStat[7] += nlay > 1;
+	LineStat[6] |= vary;
+	for (c = i = 0; c < LC_NB; c++)
+		i += (vary >> c) & 1;
+	LineStat[8 + i]++;
+#endif
+	return 1;
+}
+
+/* Registers as they are after line r of the table. */
+static void linedma_write(const t_LineTab *t, uint32 base, int r)
+{
+	int c, n;
+
+	for (c = 0; c < LC_NB; c++)
+	{
+		const uint32 *s = t->row0 + LineCol[c].first;
+		int tab = r && ((t->vary >> c) & 1);
+
+		if (!((t->set >> c) & 1))
+			continue;
+		if (c == LC_BACK)
+		{
+			BG_PALETTE[0] = tab ? ((uint16 *)(base + LineCol[LC_BACK].offset))[r] : *s;
+			continue;
+		}
+		if (tab)
+			s = (const uint32 *)(base + LineCol[c].offset) + r * LineCol[c].words;
+		{
+			vuint32 *d = (vuint32 *)LineCol[c].dest;
+
+			n = LineCol[c].words;
+			do
+				*d++ = *s++;
+			while (--n);
+		}
+	}
+}
+
+/*
+ * The palette layout of the row that is in the registers, and the interrupt
+ * for the next change of layout in the frame. The first line of a layout is
+ * row y: the DMA sets its registers in the H-blank of line y, the palette
+ * must change in that H-blank too. Called with the interrupts masked, at any
+ * time: by the V-blank interrupt (first layout, V-count interrupt asked at
+ * line y), by the V-count one (start of line y: lets the next H-blank
+ * interrupt through), by the H-blank one (sets the layout, asks for the next
+ * change) and when a table starts in the middle of the screen.
+ */
+static void linelay_sync(const t_LineTab *t)
+{
+	uint32 s0, s1, ie;
+	int n, r, k, lay, next;
+
+	do
+	{
+		s0 = *(vuint32 *)0x04000004;	/* DISPSTAT, VCOUNT */
+		n = ((s0 >> 16) & 0x1FF) + ((s0 >> 1) & 1);	/* row of the next H-blank */
+		if (n >= 192)
+			n = 0;
+		r = n ? n - 1 : 0;				/* row in the registers */
+		lay = PalLayout;
+		next = 0;
+		for (k = 0; k < t->nlay; k++)
+		{
+			if (t->layline[k] > r)
+			{
+				next = t->layline[k];
+				break;
+			}
+			lay = t->lay[k];
+		}
+		ie = REG_IE & ~(IRQ_HBLANK | IRQ_VCOUNT);
+		if (next && next == n && !(s0 & 2))	/* this line: its H-blank comes */
+		{
+			REG_IF = IRQ_HBLANK;
+			ie |= IRQ_HBLANK;
+		}
+		else if (next)
+		{
+			REG_DISPSTAT = (REG_DISPSTAT & 0x38) | (next << 8);
+			REG_IF = IRQ_VCOUNT;
+			ie |= IRQ_VCOUNT;
+		}
+		REG_IE = ie;
+		s1 = *(vuint32 *)0x04000004;
+	} while ((s0 ^ s1) & 0x01FF0002);	/* another line or H-blank meanwhile: again */
+	if (lay != PalLayout)
+		PPU_set_layout(lay);
+}
+
+/* Starts the channels of the table at the line the DS is drawing, interrupts
+   masked. A H-blank DMA runs on lines 0-191 only: the V-blank interrupt
+   calls this again for each DS frame. */
+static void linedma_arm(const t_LineTab *t)
+{
+	uint32 base = LDMA_BUF(t - LineTab);
+	uint32 s0, s1;
+	int n, c, ch;
+
+	do
+	{
+		for (ch = 0; ch < LineDmaChans; ch++)
+			DMAXCNT(ch) = 0;
+		s0 = *(vuint32 *)0x04000004;	/* DISPSTAT, VCOUNT */
+		/* row of the next H-blank: the one of this line, if not yet there */
+		n = ((s0 >> 16) & 0x1FF) + ((s0 >> 1) & 1);
+		if (n >= 192)
+			n = 0;
+		for (c = ch = 0; c < LC_NB; c++)
+			if ((t->vary >> c) & 1)
+			{
+				DMAXSAD(ch) = base + LineCol[c].offset + n * LineCol[c].size;
+				DMAXDAD(ch) = LineCol[c].dest;
+				DMAXCNT(ch) = LDMA_GO | LineCol[c].control;
+				ch++;
+			}
+		LineDmaChans = ch;
+		s1 = *(vuint32 *)0x04000004;
+	} while ((s0 ^ s1) & 0x01FF0002);	/* a H-blank started meanwhile: again */
+	/* what the rows before would have left; row 0 is also the one of line 0 */
+	linedma_write(t, base, n ? n - 1 : 0);
+	if (!n && t->bank >= 0)
+		PPU_set_sprites_bank(t->bank);
+	linelay_sync(t);
+}
+
+/* H-blank interrupt while PPU_line_dma: starts the table that waits, or
+   changes the palette layout; then no more H-blank interrupt. */
+void PPU_line_hblank(void)
+{
+	t_LineTab *t = LineDmaNew;
+
+	REG_IE &= ~IRQ_HBLANK;
+	if (t)
+	{
+		LineDmaNew = NULL;
+		LineDmaOn = t;
+		linedma_arm(t);
+	}
+	else if (LineDmaOn)
+		linelay_sync(LineDmaOn);
+}
+
+/* V-count interrupt: the line where the palette layout changes starts. A
+   table that waits has its own layouts and starts at the next H-blank. */
+void PPU_line_vcount(void)
+{
+	if (PPU_line_dma && LineDmaOn && !LineDmaNew)
+		linelay_sync(LineDmaOn);
+}
+
+/* V-blank interrupt. */
+void PPU_line_vblank(void)
+{
+	if (LineDmaOn && !LineDmaNew)
+		linedma_arm(LineDmaOn);
+#ifdef LINE_DMA_STATS
+	{
+		static int n;
+
+		if (++n == 600)
+		{
+			n = 0;
+			autotest_log("LDMA built %lu dma %lu bank %lu bilin %lu layout %lu cols %lu vary %02lX lays %lu chans %lu %lu %lu %lu %lu",
+				(unsigned long)LineStat[0], (unsigned long)LineStat[1], (unsigned long)LineStat[2],
+				(unsigned long)LineStat[3], (unsigned long)LineStat[4], (unsigned long)LineStat[5],
+				(unsigned long)LineStat[6], (unsigned long)LineStat[7], (unsigned long)LineStat[8], (unsigned long)LineStat[9],
+				(unsigned long)LineStat[10], (unsigned long)LineStat[11], (unsigned long)LineStat[12]);
+			memset(LineStat, 0, sizeof(LineStat));
+		}
+	}
+#endif
+}
+
+/* The lines of a frame, into the buffer that is not shown. */
+static void lines_prepare(const t_GFX_lineInfo *lines)
+{
+	t_GFX_lineInfo *next = LineDone;
+	int b = next == LineBuf[1];
+
+	if (LineDmaNew)		/* the other buffer is still read by the DMA */
+	{
+		uint32 ime = REG_IME;
+
+		REG_IME = 0;
+		PPU_line_hblank();
+		REG_IME = ime;
+	}
+	if (!linedma_build(lines, b))
+		memcpy(next, lines, sizeof(LineBuf[0]));
+}
+
+static void show_lines(const t_GFX_lineInfo *lines)
+{
+	t_GFX_lineInfo *next = LineDone;
+	int b = next == LineBuf[1], ch;
+	uint32 ime;
+
+	if (lines != next)
+		lines_prepare(lines);
+	ime = REG_IME;
+	REG_IME = 0;
+	LineShown = next;	/* read by the H-blank interrupt */
+	if (LineTab[b].ok)
+		LineDmaNew = &LineTab[b];	/* started by the next H-blank interrupt */
+	else
+	{
+		LineDmaNew = NULL;
+		if (LineDmaOn)
+		{
+			for (ch = 0; ch < LineDmaChans; ch++)
+				DMAXCNT(ch) = 0;
+			LineDmaChans = 0;
+			LineDmaOn = NULL;
+			REG_IE &= ~IRQ_VCOUNT;	/* of a change of layout */
+		}
+	}
+	PPU_line_dma = LineTab[b].ok;
+	if (!(REG_IE & IRQ_HBLANK))
+	{
+		REG_IF = IRQ_HBLANK;	/* not the H-blank of an older line */
+		REG_IE |= IRQ_HBLANK;
+	}
+	REG_IME = ime;
+}
+
+/* The lines as written now, for screens without a drawing (blank, menu). */
+void	PPU_show_lines(void)
+{
+	show_lines(GFX.lineInfo);
+}
+
+/* In the ITCM: runs at every line of the DS, its code and its constants were
+   out of the caches each time. */
+__attribute__((section(".itcm")))
 void	PPU_updateGFX(int line)
 {
-	t_GFX_lineInfo *l = &GFX.lineInfo[line];
+	t_GFX_lineInfo *l = &LineShown[line];
 	
 	if (l->mode & 0xf8)
 	{
@@ -2442,6 +3119,13 @@ void	PPU_updateGFX(int line)
 	}
 	}
 		
+	{
+		int layout = l->mode == 0 ? 0 : l->mode == 1 ? 1 : 2;
+
+		if (layout != PalLayout)
+			PPU_set_layout(layout);
+	}
+
 	if (l->mode == 7)
 	{	
 		asm("ldr  	r2, [%1, #12];"
@@ -2608,7 +3292,7 @@ static struct
 	uint32	sum;		/* checksum of what was converted */
 	int		lo, hi;		/* tiles of the map */
 } Tilt;
-static int		TiltPending;	/* table not read yet in this frame */
+IN_DTCM static int		TiltPending;	/* table not read yet in this frame */
 
 /* Entry of a 32x32 to 64x64 SNES map, sc = $2107-$210A */
 static inline uint16 *SNES_map_entry(int sc, int col, int row)
@@ -2852,7 +3536,6 @@ static void Tilt_line(t_GFX_lineInfo *l, int y)
 		l->lBLEND = (l->lBLEND & ~(2 | (2<<8))) | ((l->lBLEND & (2 | (2<<8))) << 2);
 }
 
-static int PPU_hidden_lines;	/* since the last draw_screen() */
 
 void	PPU_line_render()
 {
@@ -2880,11 +3563,11 @@ void	PPU_line_render()
 	if (((PPU_PORT[0x00]&0x80)) || !(PPU_PORT[0x00]&0x0f)) // Line hidden
 	{
 		l->mode = -1;
-		PPU_hidden_lines = 1;
 		return;
 	}
 	GFX.was_not_blanked = 1;
 	Layers_line();
+	mode0_rows_line();
 	scroll_range_line();
 	if (TiltPending)
 	{
@@ -2995,11 +3678,11 @@ void	PPU_line_render_scaled()
 	if (((PPU_PORT[0x00]&0x80)) || !(PPU_PORT[0x00]&0x0f)) // Line hidden
 	{
 		l->mode = -1;
-		PPU_hidden_lines = 1;
 		return;
 	}
 	GFX.was_not_blanked = 1;
 	Layers_line();
+	mode0_rows_line();
 
 	// Sprite address change detection
 	// If sprite address change is outside DS's screen, put the event at line #0
@@ -3087,13 +3770,16 @@ int PPU_deferred_draw = 0;	/* draw_screen() called late, see below */
 
 void draw_screen()
 {
-	/* a drawing put off to the DS V-blank: the lines seen since belong to the
-	   next picture. If they are hidden, the waiting picture is gone */
-	if (GFX.was_not_blanked == 0 && (!PPU_deferred_draw || PPU_hidden_lines))
+	/* a frame with every line hidden: nothing to convert, and a picture still
+	   waiting for the DS V-blank is older */
+	if (!PPU_deferred_draw && GFX.was_not_blanked == 0)
+	{
+		GFX.need_update = 0;
+		PPU_show_lines();
 		return;
+	}
 	if (!PPU_deferred_draw)
 		GFX.was_not_blanked = 0;
-	PPU_hidden_lines = 0;
     GFX.Blank_Screen = 0;   
     if (CFG.WaitVBlank == 2) {
     	IRQWait(1, IRQ_VBLANK);
@@ -3115,9 +3801,10 @@ void draw_screen()
     		}
     		GFX.need_update = 1;
     		PPU_waiting_brightness = GFX.brightness;
+    		lines_prepare(GFX.lineInfo);
     		return;
     	}
-		else{
+		else if (!PPU_line_dma){	/* the next interrupt may be far without the H-blank one */
 			HaltUntilIRQ();
 		}
     }
@@ -3154,6 +3841,8 @@ void draw_screen()
       case 6 : renderMode1(1, 4, 0, 0, 0); break;
       case 7 : renderMode7(); break;
     }
+    /* the tiles and maps are ready: the DS may show the lines */
+    show_lines(PPU_deferred_draw ? LineDone : GFX.lineInfo);
 
 #if 1
 {
@@ -3187,27 +3876,22 @@ void draw_screen()
 
 void	PPU_setPalette(int c, uint16 rgb)
 {
-	if ((PPU_PORT[0x05]&7) > 1)
-	{
-		if (c > 0/* || !(PPU_PORT[0x31]&0x20)*/) // FIXME
-			BG_PALETTE[c] = rgb; 
-		if (c >= 128)
-			SPRITE_PALETTE[c-128] = rgb;
-		return;
-	}
-	
-	if (c < 128) // TILE color
-	{
-		
-		if (c > 0/* || !(PPU_PORT[0x31]&0x20)*/) // FIXME
-			BG_PALETTE[c] = rgb;
-		// Recopie pour les palettes 2 bits
-		if (c < 32)
-		  	BG_PALETTE[128+((c>>2)<<4)+(c&3)] = rgb;
-	}
-	else // SPRITE color
+	uint32	ime = REG_IME;
+	int		layout;
+
+	if (c >= 128)
 		SPRITE_PALETTE[c-128] = rgb;
+	REG_IME = 0;	/* PalLayout changes in the H-blank interrupt */
+	layout = PalLayout;
+	if (c > 0 && ((c & 12) || pal_source(layout, c>>4, c&3) == c))
+		BG_PALETTE[c] = rgb;
+	if (layout != 2 && c < 32)
+		BG_PALETTE[128+((c>>2)<<4)+(c&3)] = rgb;
+	if (layout == 0 && c > 32 && c < 64)
+		BG_PALETTE[(((c-32)>>2)<<4)+(c&3)] = rgb;
+	REG_IME = ime;
 }
+
 
 void	PPU_setScreen(int value)
 {     
@@ -3216,11 +3900,6 @@ void	PPU_setScreen(int value)
      	GFX.brightness = value & 0xF;
      }
           
-  	int i;
-    for (i = 0; i < 256; i++)
-     {
-       PPU_setPalette(i, GFX.SNESPal[i]);
-	 }
 }
 
 void PPU_update()

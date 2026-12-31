@@ -35,10 +35,10 @@ _arm9sharedwram_end = _arm9sharedwram_start + 32K;
 /* ARM ABI says stacks are full decreasing */
 sp_SVC	= _dtcm_end  - 0x200;	/* reset, swi exception*/
 sp_IRQ	= sp_SVC - 0x200;	/*irq exception*/
-sp_FIQ	= sp_IRQ - 0x200;	/* fiq exception */
-sp_ABT	= sp_FIQ - 0x200;	/* prefetch / data aborts exception */
-sp_UND	= sp_ABT - 0x200;	/* undefined exception */
-sp_USR	= sp_UND - 0x200;	/* usr / sys stacks */
+sp_FIQ	= sp_IRQ - 0x200;	/* fiq, aborts and undefined exceptions: one stack, they end the program */
+sp_ABT	= sp_FIQ;
+sp_UND	= sp_FIQ;
+sp_USR	= sp_FIQ - 0x200;	/* usr / sys stacks */
 sp_SYS = sp_USR;
 /* ARM9 Specific */
 _arm9_irqcheckbits = _dtcm_start + 0x3FF8;	/* __irq_flags */
@@ -87,6 +87,10 @@ SECTIONS
     .data :
     {
         KEEP(*(.data))
+        /* Parts of TGDS that are not used here or not often: their 1524 bytes of DTCM go to the stack */
+        *videoGL.o(.dtcm)
+        *soundTGDS.o(.dtcm)
+        *TGDS_threads.o(.dtcm)
 		. = ALIGN(4);
     }
     __data_end = .;
@@ -136,6 +140,8 @@ SECTIONS
         KEEP(*(.dtcm))
 		. = ALIGN(4);
     } 
+	/* 2028 bytes used in the tests; the list of ROMs is sorted by recursion */
+	ASSERT(_dtcm_start + SIZEOF(.dtcm) + 0x1000 <= sp_SYS, "DTCM: less than 4 KB left for the stack")
     . = ADDR (.arm9stub) + SIZEOF (.arm9stub) + SIZEOF (.itcm) + SIZEOF (.dtcm);
 	__dtcm_vma_end__ = .;
 	. = ALIGN(4);

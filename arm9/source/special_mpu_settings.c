@@ -23,6 +23,8 @@ USA
 #include "nds_cp15_misc.h"
 #include "posixHandleTGDS.h"
 #include "linkerTGDS.h"
+#include "utilsTGDS.h"
+#include "nwram.h"
 
 void enterMPUConfig(){
 	asm("mov	r0, #0x1f");   //sys mode
@@ -61,7 +63,27 @@ void setSnemulDSSpecial0xFFFF0000MPUSettings(){
 	
 	mpuSetting[VECTORS_0xFFFF0000_MPU].DCacheAvailabilityForRegions = 0b10000100;	//DTCM & ITCM caches are enabled for region 2 & 7 to give speedup
 	mpuSetting[VECTORS_0xFFFF0000_MPU].ICacheAvailabilityForRegions = 0b10000100;
-	
+
+	/* TWL mode: the SNES WRAM (SNES_RAM_ADDRESS, 128 KB at 0x02FC0000) in the data cache.
+	   Region 6 had the same settings as region 0 (read/write, write buffer, no cache), so the
+	   rest of 0x02400000-0x02FFFFFF does not change: the words shared with the ARM7
+	   (0x027FFFE8...) stay out of the cache. Only the ARM9 touches the WRAM; save states
+	   flush it before writing it to the SD card (snapshot.c). Not in NTR mode, where
+	   0x02FC0000 is a mirror of 0x023C0000, already cached through region 7. */
+	if (__dsimode == true)
+	{
+		mpuSetting[VECTORS_0xFFFF0000_MPU].inst_regionSetting[6].regionsettings = (uint32)( PAGE_128K | 0x02FC0000 | 1);
+		mpuSetting[VECTORS_0xFFFF0000_MPU].DCacheAvailabilityForRegions = 0b11000100;
+	}
+
+	/* The 512 KB of NWRAM instead, when the console gives them (nwram.h): the
+	   SNES WRAM is there. This function runs with the caches off, which the
+	   memory check of NWRAM_init() needs. Not at boot (the ARM7 has not opened
+	   the NWRAM yet): initSNESEmpty() calls this function again. */
+	NWRAM_init();
+	if (NWRAM_on)
+		mpuSetting[VECTORS_0xFFFF0000_MPU].inst_regionSetting[6].regionsettings = (uint32)( PAGE_512K | NWRAM_BASE | 1);
+
 	mpuSetting[VECTORS_0xFFFF0000_MPU].ITCMAccessForRegions = 0x33333333;
 	mpuSetting[VECTORS_0xFFFF0000_MPU].DTCMAccessForRegions = 0x33333333;
 	

@@ -28,6 +28,7 @@ GNU General Public License for more details.
 #include "cfg.h"
 #include "snapshot.h"
 #include "superfx_glue.h"
+#include "nwram.h"
 
 /* Buffer for the SPC block. SuperFX games (TWL mode) use the scratch area
    next to the GSU RAM: a 66 KiB heap block could reach the ROM. */
@@ -88,13 +89,13 @@ bool	read_snapshot(char *file, uchar nb){
 	TSnapShot_Header *header = (TSnapShot_Header *)TGDSARM9Malloc(sizeof(TSnapShot_Header));
 	fread(header, 1, sizeof(TSnapShot_Header), f);
 	
-	fread(SNESC.RAM, 1, 0x20000, f);
+	NWRAM_fread(SNESC.RAM, 0x20000, f);
 	coherent_user_range_by_size((uint32)SNESC.RAM, (int)0x20000);	
 	
 	fread(SNESC.VRAM, 1, 0x10000, f);
 	coherent_user_range_by_size((uint32)SNESC.VRAM, (int)0x10000);
 	
-	fread(SNESC.SRAM, 1, 0x8000, f);
+	NWRAM_fread(SNESC.SRAM, 0x8000, f);
 	coherent_user_range_by_size((uint32)SNESC.SRAM, (int)0x8000);
 	
 	for (i = 0; i < 256; i++)
@@ -192,13 +193,13 @@ bool write_snapshot(char *file, unsigned char nb, const char *name){
 	fwrite(header, 1, sizeof(TSnapShot_Header), f);
 	
 	coherent_user_range_by_size((uint32)SNESC.RAM, 0x20000);
-	fwrite(SNESC.RAM,  1, 0x20000, f);
+	NWRAM_fwrite(SNESC.RAM, 0x20000, f);
 	
 	coherent_user_range_by_size((uint32)SNESC.VRAM, 0x10000);
 	fwrite(SNESC.VRAM, 1, 0x10000, f);
 	
 	coherent_user_range_by_size((uint32)SNESC.SRAM, 0x8000);
-	fwrite(SNESC.SRAM, 1, 0x8000, f);
+	NWRAM_fwrite(SNESC.SRAM, 0x8000, f);
 	for (i = 0; i < 256; i++){
 		uint8	pal[4];
 		pal[2] = GFX.SNESPal[i]<<1;

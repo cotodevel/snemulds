@@ -42,21 +42,21 @@ uint8 GSU_io[GSU_IO_SIZE] __attribute__((aligned(4)));
    (10.7 MHz): Star Fox never sets the bit, Yoshi's Island does. The bit is
    ignored: a 3D frame then takes fewer SNES frames, so less time is spent on
    the rest of the SNES (Star Fox: 9% more 3D frames per second). */
-int SuperFX_steps_per_line = 1330;
+IN_DTCM int SuperFX_steps_per_line = 1330;
 
 extern int BG3SplitCount;       /* ppu.c */
-static int  gsu_irq_line;   /* STOP with IRQ enabled, SFR not read yet */
+IN_DTCM static int  gsu_irq_line;   /* STOP with IRQ enabled, SFR not read yet */
 
 /* Statistics, printed on the no$gba debug channel (melonDS: stdout). */
-static uint32 st_lines, st_busy_lines, st_steps, st_starts, st_irqs;
+IN_DTCM static uint32 st_lines, st_busy_lines, st_steps, st_starts, st_irqs;
 static int    st_trace = 0;       /* first STOPs are logged one by one */
-static uint32 st_nobus;           /* lines where GO was set without RON+RAN */
-static int    st_iolog = 0;       /* first register accesses are logged */
+IN_DTCM static uint32 st_nobus;           /* lines where GO was set without RON+RAN */
+IN_DTCM static int    st_iolog = 0;       /* first register accesses are logged */
 
 static void SuperFX_debug(const char *text);
-static uint32 st_clk0, st_gsu_clk;
-static int    st_startlog = 400;  /* first GSU starts are logged */
-static uint32 st_cachew;          /* SNES writes to the cache RAM */
+IN_DTCM static uint32 st_clk0, st_gsu_clk;
+IN_DTCM static int    st_startlog = 400;  /* first GSU starts are logged */
+IN_DTCM static uint32 st_cachew;          /* SNES writes to the cache RAM */
 
 static void SuperFX_logstart(void)
 {
@@ -161,6 +161,21 @@ int SuperFX_fixInterleave(void)
 	return 1;
 }
 
+/* The start of the ROM, copied to the NWRAM of the DSi (nwram.h): the GSU
+   program of Star Fox and most of what the 65816 runs are there. Size of the
+   copy, 0 without NWRAM. Nothing writes to the ROM once it is loaded. */
+static uint32 fast_rom(void)
+{
+	uint32 n = SNES.ROMSize & ~0x7FFF;
+
+	if (!NWRAM_on)
+		return 0;
+	if (n > NWRAM_ROM_SIZE)
+		n = NWRAM_ROM_SIZE;
+	memcpy(NWRAM_ROM, SNESC.ROM, n);
+	return n;
+}
+
 void SuperFX_reset(void)
 {
 	gsu_config c;
@@ -177,11 +192,12 @@ void SuperFX_reset(void)
 		CFG.SuperFX = 0;
 		return;
 	}
+	gsu_fast_rom(SNESC.ROM, NWRAM_ROM, fast_rom());
 	/* VCR: 1 = MARIO chip / GSU-1, 4 = GSU-2 (the 2 MiB games). */
 	GSU_io[GSU_IO_VCR] = (SNES.ROMSize > 0x100000) ? 4 : 1;
 	gsu_irq_line = 0;
 	st_lines = st_busy_lines = st_steps = st_starts = st_irqs = 0;
-	SuperFX_debug("SuperFX: reset");
+	SuperFX_debug(NWRAM_on ? "SuperFX: reset, NWRAM on" : "SuperFX: reset, NWRAM off");
 }
 
 /* Called by InitLoROMMap() after the normal LoROM map is built and before
@@ -225,6 +241,18 @@ void SuperFX_map(void)
 			SNES.BlockIsROM[blk] = FALSE;
 		}
 	}
+	{
+		/* the 8 KiB blocks of the start of the ROM: read from its copy */
+		uint32 n = fast_rom();
+
+		for (blk = 0; blk < 0x800; blk++)
+		{
+			uint32 o = (uint32)(MAP[blk] + ((blk & 7) << 13) - SNESC.ROM);
+
+			if (SNES.BlockIsROM[blk] && o < n && n - o >= 0x2000)
+				MAP[blk] += NWRAM_ROM - SNESC.ROM;
+		}
+	}
 }
 
 /* Cartridges with a battery keep the save in the GSU RAM; its size is in
@@ -244,7 +272,14 @@ void SuperFX_setupSRAM(void)
 uint8 SuperFX_read(uint32 address)
 {
 	uint32 o = (address & 0xFFFF) - 0x3000;
-	uint8  b = GSU_io[o];
+	uint8  b;
+
+	/* a running program keeps its registers in the core */
+	if (o == GSU_IO_SFR || o == GSU_IO_SFR + 1)
+		gsu_sync_sfr();
+	else
+		gsu_sync();
+	b = GSU_io[o];
 
 	SuperFX_logio('r', o, b);
 	if (o == GSU_IO_SFR + 1)
@@ -255,6 +290,99 @@ uint8 SuperFX_read(uint32 address)
 	}
 	return b;
 }
+
+#ifdef GSU_LOCKSTEP
+/*
+ * Test build: each slice runs twice from the same state, with the C loop of
+ * gsu_run() then with the assembly one (gsu_asm.S). The registers, the
+ * hidden state and the RAM must be the same; the C result is kept. LOCKSTEP
+ * lines in the log, with the first difference of each bad slice.
+ */
+#include "gsu_asm.h"
+extern uint32_t gsu_core_size(void);
+extern void gsu_core_save(void *dst);
+extern void gsu_core_load(const void *src);
+
+#define LS_RAM0 ((uint8 *)0x02F00000)   /* unused TWL RAM, see autotest.c */
+#define LS_RAM1 ((uint8 *)0x02F20000)
+static uint8  ls_io0[GSU_IO_SIZE], ls_io1[GSU_IO_SIZE];
+static uint8  ls_core0[1536], ls_core1[1536];
+static uint32 ls_slices, ls_bad, ls_count;
+
+static int ls_first_diff(const uint8 *a, const uint8 *b, uint32 n)
+{
+	uint32 i;
+
+	for (i = 0; i < n; i++)
+		if (a[i] != b[i])
+			return (int)i;
+	return -1;
+}
+
+static uint32 gsu_run_lockstep(uint32 steps)
+{
+	static char msg[160];
+	const uint32 core = gsu_core_size();
+	uint32 n1, n2;
+	int dio, dcore, dram;
+
+	gsu_keep_state = 0;     /* each slice from the register image */
+	/* one slice out of 8: three copies of 128 KiB per slice are slow */
+	if (core > sizeof(ls_core0) || (ls_count++ & 7) != 0)
+	{
+		gsu_use_asm = 0;
+		return gsu_run(steps);
+	}
+	memcpy(ls_io0, GSU_io, GSU_IO_SIZE);
+	gsu_core_save(ls_core0);
+	memcpy(LS_RAM0, SUPERFX_RAM_ADDRESS, SUPERFX_RAM_SIZE);
+
+	gsu_use_asm = 0;
+	n1 = gsu_run(steps);
+	memcpy(ls_io1, GSU_io, GSU_IO_SIZE);
+	gsu_core_save(ls_core1);
+	memcpy(LS_RAM1, SUPERFX_RAM_ADDRESS, SUPERFX_RAM_SIZE);
+
+	memcpy(GSU_io, ls_io0, GSU_IO_SIZE);
+	gsu_core_load(ls_core0);
+	memcpy(SUPERFX_RAM_ADDRESS, LS_RAM0, SUPERFX_RAM_SIZE);
+	gsu_use_asm = 1;
+	n2 = gsu_run(steps);
+
+	ls_slices++;
+	dio = ls_first_diff(ls_io1, GSU_io, GSU_IO_SIZE);
+	gsu_core_save(ls_core0);
+	dcore = ls_first_diff(ls_core1, ls_core0, core);
+	dram = ls_first_diff(LS_RAM1, SUPERFX_RAM_ADDRESS, SUPERFX_RAM_SIZE);
+	if (n1 != n2 || dio >= 0 || dcore >= 0 || dram >= 0)
+	{
+		ls_bad++;
+		if (ls_bad <= 30)
+		{
+			snprintf(msg, sizeof(msg),
+			         "LOCKSTEP bad slice %lu from %02X:%04X steps %lu/%lu io %d (%02X/%02X) core %d (%02X/%02X) ram %d (%02X/%02X)",
+			         (unsigned long)ls_slices, ls_io0[GSU_IO_PBR], ls_io0[30] | (ls_io0[31] << 8),
+			         (unsigned long)n1, (unsigned long)n2,
+			         dio, dio >= 0 ? ls_io1[dio] : 0, dio >= 0 ? GSU_io[dio] : 0,
+			         dcore, dcore >= 0 ? ls_core1[dcore] : 0, dcore >= 0 ? ls_core0[dcore] : 0,
+			         dram, dram >= 0 ? LS_RAM1[dram] : 0, dram >= 0 ? SUPERFX_RAM_ADDRESS[dram] : 0);
+			SuperFX_debug(msg);
+		}
+		/* go on with the C result */
+		memcpy(GSU_io, ls_io1, GSU_IO_SIZE);
+		gsu_core_load(ls_core1);
+		memcpy(SUPERFX_RAM_ADDRESS, LS_RAM1, SUPERFX_RAM_SIZE);
+	}
+	if ((ls_slices & 0x3FFF) == 0)
+	{
+		snprintf(msg, sizeof(msg), "LOCKSTEP slices %lu bad %lu",
+		         (unsigned long)ls_slices, (unsigned long)ls_bad);
+		SuperFX_debug(msg);
+	}
+	return n1;
+}
+#define gsu_run gsu_run_lockstep
+#endif
 
 static void SuperFX_exec(void)
 {
@@ -300,6 +428,7 @@ void SuperFX_write(uint32 address, uint8 value)
 {
 	uint32 o = (address & 0xFFFF) - 0x3000;
 
+	gsu_sync();     /* the image is up to date before it changes */
 	SuperFX_logio('w', o, value);
 	switch (o)
 	{
@@ -366,6 +495,7 @@ int SuperFX_saveState(FILE *f)
 {
 	static gsu_state_header h;   /* static: kept off the DTCM stack (file I/O) */
 
+	gsu_sync();
 	memset(&h, 0, sizeof(h));
 	h.magic = GSU_STATE_MAGIC;
 	h.ram_size = SUPERFX_RAM_SIZE;
@@ -373,7 +503,7 @@ int SuperFX_saveState(FILE *f)
 	h.irq_line = (uint8)gsu_irq_line;
 	if (fwrite(&h, 1, sizeof(h), f) != sizeof(h) ||
 	    fwrite(GSU_io, 1, GSU_IO_SIZE, f) != GSU_IO_SIZE ||
-	    fwrite(SUPERFX_RAM_ADDRESS, 1, SUPERFX_RAM_SIZE, f) != SUPERFX_RAM_SIZE)
+	    NWRAM_fwrite(SUPERFX_RAM_ADDRESS, SUPERFX_RAM_SIZE, f) != SUPERFX_RAM_SIZE)
 		return -1;
 	return 0;
 }
@@ -390,7 +520,7 @@ int SuperFX_loadState(FILE *f)
 	}
 	SuperFX_reset();   /* gsu_reset(): clears the image and the core state */
 	if (fread(GSU_io, 1, GSU_IO_SIZE, f) != GSU_IO_SIZE ||
-	    fread(SUPERFX_RAM_ADDRESS, 1, SUPERFX_RAM_SIZE, f) != SUPERFX_RAM_SIZE)
+	    NWRAM_fread(SUPERFX_RAM_ADDRESS, SUPERFX_RAM_SIZE, f) != SUPERFX_RAM_SIZE)
 	{
 		SuperFX_debug("SuperFX: GSU state truncated");
 		return -1;
@@ -413,6 +543,7 @@ void SuperFX_line(void)
 
 		uint32 now = SuperFX_clock();
 
+		gsu_sync();
 		CPU_pack();
 		snprintf(msg, sizeof(msg),
 		         /* melonDS cuts debug lines at 120 characters: short, positions first */

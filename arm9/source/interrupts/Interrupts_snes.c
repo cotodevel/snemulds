@@ -58,23 +58,30 @@ void Timer3handlerUser(){
 __attribute__((section(".itcm")))
 #endif
 void HblankUser(){
-	SNEMULDS_IPC->APU_ADDR_CMD = 0xFFFFFFFF;
+	/* No more writes to SNEMULDS_IPC->APU_ADDR_CMD here (0xFFFFFFFF, then 0): the ARM7
+	   never reads it, and each write to this uncached word took about 190 cycles, 2.6 %
+	   of the ARM9 time (mdstest profile). */
+	uint32 v;
 
-	if (REG_VCOUNT >= 192)
+	if (PPU_line_dma)	/* the lines are set by DMA, see ppu.c */
 	{
-		if (REG_VCOUNT == 192) // We are last scanline, update first line GFX
+		PPU_line_hblank();
+		return;
+	}
+	v = REG_VCOUNT;	/* read once: each read of the register is slow */
 
-		{
+	if (v >= 192)
+	{
+		if (v == 192) // We are last scanline, update first line GFX
 			PPU_updateGFX(0);
-		}
 		goto end;
 	}
 
-	PPU_updateGFX(REG_VCOUNT);
+	PPU_updateGFX(v);
 
 	//	h_blank=1;
 	end:
-	SNEMULDS_IPC->APU_ADDR_CMD = 0;
+	;
 	
     //GUI_printf("hblank! \n");	
 }
@@ -86,6 +93,7 @@ void VblankUser(){
 	
 	GFX.DSFrame++;
 	GFX.v_blank=1;
+	PPU_line_vblank();
 	struct sIPCSharedTGDSSpecific* TGDSIPCUSER = SNEMULDS_IPC;
 	if (CFG.Sound_output){
 		TGDSIPCUSER->APU_ADDR_CNT = APU_MAX;
@@ -97,7 +105,7 @@ void VblankUser(){
 __attribute__((section(".itcm")))
 #endif
 void VcounterUser(){
-
+	PPU_line_vcount();	/* a change of palette layout, see ppu.c */
 }
 
 //Note: this event is hardware triggered from ARM7, on ARM9 a signal is raised through the FIFO hardware

@@ -49,7 +49,9 @@
 #include "TGDSMemoryAllocator.h"
 #include "TGDS_threads.h"
 #include "superfx_glue.h"
+#include "nwram.h"
 #include "autotest.h"
+#include "dsiset.h"
 
 //TGDS Soundstreaming API
 int internalCodecType = SRC_NONE; //Returns current sound stream format: WAV, ADPCM or NONE
@@ -233,6 +235,9 @@ void readOptionsFromConfig(char *section)
 	
 	CFG.EnableSRAM = get_config_int(section, "EnableSRAM", CFG.EnableSRAM);
 	CFG.ShowSpeed = get_config_int(section, "ShowSpeed", CFG.ShowSpeed);
+	CFG.SuperFXFrameSkip = get_config_int(section, "SuperFXFrameSkip", 4);	// 0 = every frame is drawn; 4 = skip only when late
+	if (CFG.SuperFXFrameSkip < 0 || CFG.SuperFXFrameSkip > 4)
+		CFG.SuperFXFrameSkip = 4;
 }
 
 void saveOptionsToConfig(char *section)
@@ -565,6 +570,9 @@ bool loadROM(char *name, int confirm){
 	GUI_printf(" - - ");
 	GUI_printf(" - - ");
 	GUI_printf("File:%s - Size:%d", CFG.ROMFile, size);
+	if(__dsimode == true){
+		GUI_printf(NWRAM_on ? "NWRAM: 512K" : "NWRAM: refused");	//see nwram.h
+	}
 	if (
 		(
 			(size-ROMheader > ROM_MAX_SIZE)
@@ -654,7 +662,8 @@ int main(int argc, char ** argv){
 	isTGDSCustomConsole = true;
 	GUI_init(isTGDSCustomConsole);
 	GUI_clear();
-	sint32 fwlanguage = (sint32)getLanguage(); //get language once User Settings have been loaded
+	DSiSet_init();	//a DSi has its settings elsewhere than a DS
+	sint32 fwlanguage = (sint32)DSiSet_language(); //get language once User Settings have been loaded
 	GUI_setLanguage(fwlanguage);
 
 	bool minimumFSInitialization = true;
@@ -795,6 +804,7 @@ int main(int argc, char ** argv){
 	for (i = 0; i < 192; i++){
 		GFX.lineInfo[i].mode = -1;
 	}
+	PPU_show_lines();
 
 	strcpy(startFilePath, "");
 	//Parse snemul.cfg
@@ -965,6 +975,7 @@ int main(int argc, char ** argv){
 				for (i = 0; i < 192; i++){
 					GFX.lineInfo[i].mode = -1;
 				}
+				PPU_show_lines();
 				
 				//Handle file load
 				bool isSnesFile = false;

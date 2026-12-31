@@ -20,6 +20,7 @@ GNU General Public License for more details.
 
 #include <stdio.h>
 #include "common.h"
+#include "nwram.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,8 +29,10 @@ extern "C" {
 /* Cartridge RAM of the GSU. In the first 4 MiB of main RAM: the only part
    that goes through the data cache (MPU region 7), and the GSU reads and
    writes this RAM all the time. Free there: the ROM of a GSU game ends at
-   0x02380200 at most (main.c), and the heap stays below the ROM. */
-#define SUPERFX_RAM_ADDRESS  ((uint8 *)(0x023C0000))
+   0x02380200 at most (main.c), and the heap stays below the ROM.
+   In the NWRAM of the DSi when the console gives it (nwram.h): a line of
+   the data cache comes faster from there. */
+#define SUPERFX_RAM_ADDRESS  (NWRAM_on ? NWRAM_GSU_RAM : (uint8 *)(0x023C0000))
 #define SUPERFX_RAM_SIZE     (128 * 1024)
 
 /* Scratch area, TWL mode only: in the upper part of the 16 MiB main RAM (not
