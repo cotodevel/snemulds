@@ -33,6 +33,7 @@ GNU General Public License for more details.
 #include "core.h"
 #include "main.h"
 #include "autotest.h"
+#include "dsiset.h"
 
 int	SPC700_emu;
 
@@ -137,6 +138,7 @@ int get_joypad()
 			struct sIPCSharedTGDS * TGDSIPC = getsIPCSharedTGDS();
 			struct touchPosition touch;
 			XYReadScrPosUser(&touch);
+			DSiSet_touch(&touch);
 	
 			int tx=0, ty=0;
 			tx = touch.px;

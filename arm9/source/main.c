@@ -51,6 +51,7 @@
 #include "superfx_glue.h"
 #include "nwram.h"
 #include "autotest.h"
+#include "dsiset.h"
 
 //TGDS Soundstreaming API
 int internalCodecType = SRC_NONE; //Returns current sound stream format: WAV, ADPCM or NONE
@@ -661,7 +662,8 @@ int main(int argc, char ** argv){
 	isTGDSCustomConsole = true;
 	GUI_init(isTGDSCustomConsole);
 	GUI_clear();
-	sint32 fwlanguage = (sint32)getLanguage(); //get language once User Settings have been loaded
+	DSiSet_init();	//a DSi has its settings elsewhere than a DS
+	sint32 fwlanguage = (sint32)DSiSet_language(); //get language once User Settings have been loaded
 	GUI_setLanguage(fwlanguage);
 
 	bool minimumFSInitialization = true;
