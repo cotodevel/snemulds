@@ -300,25 +300,77 @@ static int	FrameDelays;	/* drawing put off since the last one */
 IN_DTCM static uint32	FlipsSeen;		/* PPU_flips at the end of the last frame */
 IN_DTCM static int	FlipAge = 255;	/* frames since the last change of a tile base */
 
-/* SuperFXFrameSkip = 4: frames are skipped as with 2, but only while the game
-   is late. The delay is counted in 1/5 of a DS frame (1/60 s): a SNES frame is
-   worth 5, or 6 for a PAL game (1/50 s). Skipping starts 2 DS frames late and
-   ends once the delay is made up; older delay is forgotten. A game that changes
-   a tile base for each picture is drawn after each change even when not late:
-   the frames between two changes may show a picture half sent. */
+/* Pace of the emulation: the delay of the game on the real time, counted in
+   1/5 of a DS frame (1/60 s). A SNES frame is worth 5, or 6 for a PAL game
+   (1/50 s). Above 0 the game is late, under 0 it is ahead: frame_wait() then
+   waits for the DS frames it is ahead of. A delay of more than 4 DS frames is
+   forgotten (slow scene, menu, state load).
+   SuperFXFrameSkip = 4: frames are skipped as with 2, but only while the game
+   is late. Skipping starts 2 DS frames late and ends once the delay is made
+   up. A game that changes a tile base for each picture is drawn after each
+   change even when not late: the frames between two changes may show a picture
+   half sent. */
+static int	PaceDelay, PaceLast;
+
 static __attribute__((noinline)) int frame_late(void)
 {
-	static int	last, delay, late;
+	static int	late;
+	int	ds = GFX.DSFrame - PaceLast;
 
-	delay += (GFX.DSFrame - last) * 5 - (SNES.NTSC ? 5 : 6);
-	last = GFX.DSFrame;
-	if (delay <= 0)
-		delay = late = 0;
-	else if (delay >= 2 * 5)
+	if (ds < 0)		/* the counter restarts when a ROM is loaded */
+		ds = 0;
+	PaceDelay += ds * 5 - (SNES.NTSC ? 5 : 6);
+	PaceLast = GFX.DSFrame;
+	if (PaceDelay <= 0)
+		late = 0;
+	else if (PaceDelay >= 2 * 5)
 		late = 1;
-	if (delay > 4 * 5)
-		delay = 4 * 5;
+	if (PaceDelay > 4 * 5)
+		PaceDelay = 4 * 5;
+	if (PaceDelay < -6)
+		PaceDelay = -6;
 	return late;
+}
+
+/* Speed limit, at the end of each SNES frame: a game that is ahead of the real
+   time waits for the next DS frame, so that it never runs above 60 frames per
+   second (50 for a PAL game: 5 SNES frames in 6 DS frames). Nothing limited
+   the speed with "Vblank disabled" and "Vblank fast": a game light enough for
+   the console ran faster than a SNES. A game that is late does not wait, unlike
+   with "Vblank full", which waits for a DS frame at each picture.
+   The SPC is not held: it runs on the real time.
+   A picture that waited for the DS V-blank is drawn as soon as it comes, as
+   go() does. GFX.v_blank stays set: go() then returns to the main loop.
+   snemul.cfg SpeedLimit = 0: no limit (speed measures). */
+static __attribute__((noinline)) void frame_wait(void)
+{
+	int	ds = GFX.DSFrame - PaceLast;	/* DS frames spent drawing ("Vblank full") */
+
+	if (ds > 0)
+	{
+		PaceDelay += ds * 5;
+		PaceLast = GFX.DSFrame;
+	}
+	if (!CFG.SpeedLimit)
+	{
+		if (PaceDelay < 0)
+			PaceDelay = 0;
+		return;
+	}
+	while (PaceDelay < 0)
+	{
+		while (GFX.DSFrame == PaceLast)
+			HaltUntilIRQ();
+		PaceDelay += (GFX.DSFrame - PaceLast) * 5;
+		PaceLast = GFX.DSFrame;
+		if (GFX.need_update)
+		{
+			PPU_deferred_draw = 1;
+			draw_frame();
+			PPU_deferred_draw = 0;
+			GFX.need_update = 0;
+		}
+	}
 }
 
 static __attribute__((noinline)) int frame_skip_end(void)
@@ -326,7 +378,7 @@ static __attribute__((noinline)) int frame_skip_end(void)
 	int	big = DMA_vram_bytes >= 4096;
 	int	skip = CFG.SuperFX ? CFG.SuperFXFrameSkip : 0;
 	int	flip = PPU_flips != FlipsSeen;
-	int	late = skip != 4 || frame_late();
+	int	late = frame_late() || skip != 4;	/* every game: frame_wait() needs the delay */
 
 	FlipsSeen = PPU_flips;
 	DMA_vram_bytes = 0;
@@ -491,6 +543,7 @@ int go()
       GFX.OAM_upper_byte = 0;
 //      patch_memory();
 	  GFX.brightness = PPU_PORT[0x00]&0xF;
+	  frame_wait();
     }
     if (SNES.V_Count == GFX.ScreenHeight || SNES.DelayedNMI) {
       if (DMA_PORT[0x00]&0x80) GoNMI();
@@ -500,7 +553,8 @@ int go()
       
       if (GFX.nb_frames >= 100 && !GUI.log && !CFG.Debug)
       {
-    	  GFX.speed = GFX.nb_frames * 100 / (GFX.DSFrame - GFX.DSLastFrame);
+    	  /* 100: 60 frames per second, or 50 for a PAL game */
+    	  GFX.speed = GFX.nb_frames * (SNES.NTSC ? 100 : 120) / (GFX.DSFrame - GFX.DSLastFrame);
     	  GFX.DSLastFrame = GFX.DSFrame;  
     	  if (CFG.ShowSpeed)
     		  GUI_showSpeed(GFX.speed);

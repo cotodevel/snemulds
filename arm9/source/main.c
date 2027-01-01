@@ -238,6 +238,7 @@ void readOptionsFromConfig(char *section)
 	CFG.SuperFXFrameSkip = get_config_int(section, "SuperFXFrameSkip", 4);	// 0 = every frame is drawn; 4 = skip only when late
 	if (CFG.SuperFXFrameSkip < 0 || CFG.SuperFXFrameSkip > 4)
 		CFG.SuperFXFrameSkip = 4;
+	CFG.SpeedLimit = get_config_int(section, "SpeedLimit", 1);	// 0 = no speed limit
 }
 
 void saveOptionsToConfig(char *section)

@@ -28,7 +28,9 @@ Properly Saving / Loading SRAM:
 	- Save in-game, check Options -> SRAM saving and wait for a "SRAM written" message to appear. 
 
 Screen Sync (Vblank Enabled / Vblank Disabled):
-	- By default, Vblank fast is recommended. If the game is running too fast, try Vblank full. Some specific games may need Vblank disabled.
+	- By default, Vblank fast is recommended. Some specific games may need Vblank disabled.
+	- The speed is limited in every mode: a game never runs faster than on a SNES (60 frames per second, 50 for a PAL game).
+	  Vblank full also waits for the screen at each picture: a game that is late gets slower with it.
 	
 TWL Mode:
 	-SnemulDS TWL mode has extended memory (16MB), so games like Donkey Kong Country 3 are 100% beatable, but beware, save often as the game tends to crash sometimes.
@@ -53,6 +55,7 @@ snemul.cfg:
 	ShowSpeed = 1 in the [Global] section shows the emulation speed (in %) at the bottom left of the main menu.
 	SuperFXFrameSkip = 0 to 4 in the [Global] section: SNES frames not drawn after a drawn one, in the SuperFX games only (Star Fox, Yoshi's Island...).
 	0 draws every frame, slower. 4, or no line: frames are skipped only while the game is late.
+	SpeedLimit = 0 in the [Global] section: no speed limit, a game may run faster than on a SNES (TWL mode above all). 1, or no line: limited.
 
 #################################################################################################
 Changelog:
