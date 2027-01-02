@@ -422,11 +422,11 @@ bool loadROM(char *name, int confirm){
 		
 		if (strncmpi((char*)&titleRead[0], "MEGAMAN X", 9) == 0){		//ROM masked as Read-Only, fixes Megaman X1,X2,X3 AP protection, thus making the game playable 100% (1/2)	
 			ROM = (char *)ROM + (4*1024*1024); 
-			setCpuClock(true);
+			setCpuClock(false);
 		}
 		else if (strncmpi((char*)&titleRead[0], "EARTH BOUND", 11) == 0){		//Enable Cached Samples: Earthbound	+ ROM masked as Read-Only
 			ROM = (char *)ROM + (4*1024*1024); 
-			setCpuClock(true);
+			setCpuClock(false);
 		}
 		else if (strncmpi((char*)&titleRead[0], "DONKEY KONG COUNTRY 3", 21) == 0){ //Fix DKC3 on TWL hardware
 			ROM = ((char *)0x20F9F00) + (4*1024*1024); 
